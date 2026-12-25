@@ -1,4 +1,4 @@
--- Fruit Atlas 4.4.1 • LocalScript de StarterPlayerScripts. Sin bibliotecas externas.
+-- Fruit Atlas 4.4.2 • LocalScript de StarterPlayerScripts. Sin bibliotecas externas.
 local cfg = {radius=1500, maxPins=12, normal=0.5, eco=1.5,
     intervals={Fruit=3600,Factory=5400,Pirate=4500}, weekendFruit=2700,
     warnBefore=300, maxRows=120}
@@ -176,20 +176,20 @@ for _,tag in ipairs(giftTags) do
     for _,obj in ipairs(Tags:GetTagged(tag)) do gifts[obj]=true end
 end
 local function giftRoot(part)
-    local best=nil
+    local best,tagged=nil,nil
     local obj=part
     for _=1,7 do
         if not obj or obj==workspace then break end
         if obj==player.Character or obj:IsA("Tool") then return nil end
         if obj:IsA("Model") and Players:GetPlayerFromCharacter(obj) then return nil end
-        if gifts[obj] then return obj end
+        if gifts[obj] then tagged=obj end
         if obj:IsA("Model") or obj:IsA("BasePart") then
             local key=obj.Name:lower():gsub("[%s_%-%.]",""):gsub("%d+$","")
-            if not best and labels[key] then best=obj end
+            if labels[key] then best=obj end
         end
         obj=obj.Parent
     end
-    return best
+    return tagged or best
 end
 -- Un índice local construido por lotes. El filtro por distancia se aplica en scan().
 -- No consultamos un cubo completo cada tres segundos.
@@ -256,6 +256,73 @@ local function endIndex()
     first,last,indexStarted,scanning=1,0,false,false
 end
 listen(screen.Destroying,endIndex)
+-- Consolidar el mismo objeto antes de calcular el total y crear etiquetas.
+
+local function uniqueGifts(found)
+    local entries={}
+    for obj,part in pairs(found) do
+        local owner=giftRoot(part) or obj
+        local tagged=gifts[obj] or gifts[owner]
+        local key=(gifts[obj] and not gifts[owner]) and obj or owner
+        local score=(tagged and 8 or (marks[obj] and 4 or 0))+(obj==key and 2 or 0)+(obj:IsA("Model") and 1 or 0)
+        local prev=entries[key]
+        if not prev or prev.score<score then
+            entries[key]={obj=key,part=part,score=score,tagged=tagged,id=field(key,"GiftId")}
+        end
+    end
+    local items={}
+    for _,entry in pairs(entries) do table.insert(items,entry) end
+    table.sort(items,function(a,b) return a.score>b.score end)
+    local result,buckets,byId={},{},{}
+    for _,entry in ipairs(items) do
+        local p=entry.part.Position
+        local x,y,z=math.floor(p.X/2),math.floor(p.Y/3),math.floor(p.Z/2)
+        local id=entry.id
+        if id=="" then id=nil end
+        local duplicate=id and byId[id]
+        for dx=-1,1 do
+            local col=buckets[x+dx]
+            if col and not duplicate then
+                for dz=-1,1 do
+                    local pile=col[z+dz]
+                    if pile and not duplicate then
+                        for dy=-1,1 do
+                            local cell=pile[y+dy]
+                            if cell then
+                                for _,old in ipairs(cell) do
+                                    local q=old.part.Position
+                                    local horizontal=(p.X-q.X)^2+(p.Z-q.Z)^2
+                                    local vertical=math.abs(p.Y-q.Y)
+                                    local samePiece=old.part==entry.part
+                                    local bothKnown=(entry.tagged and old.tagged) or (id and old.id)
+                                    local sameParent=entry.obj.Parent==old.obj.Parent
+                                    local related=sameParent and entry.obj.Parent~=workspace and entry.obj.Parent:IsA("Model")
+                                    if samePiece or (not bothKnown and
+                                       ((horizontal<=0.25 and vertical<=1.5) or
+                                        (related and horizontal<=2.25 and vertical<=2.5))) then
+                                        duplicate=true
+                                        break
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        if not duplicate then
+            result[entry.obj]=entry.part
+            if id then byId[id]=true end
+            buckets[x]=buckets[x] or {}
+            local col=buckets[x]
+            col[z]=col[z] or {}
+            local pile=col[z]
+            pile[y]=pile[y] or {}
+            table.insert(pile[y],entry)
+        end
+    end
+    return result
+end
 local function nearby(root,t)
     if not root then return {} end
     beginIndex()
@@ -267,7 +334,10 @@ local function nearby(root,t)
             local part=obj:IsA("BasePart") and obj or (obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart",true))
             if part and (not obj:IsA("BasePart") or part.Transparency<1) then
                 local owner=giftRoot(part)
-                if owner and not gifts[owner] then found[owner]=part end
+                if owner and not gifts[owner] then
+                    local anchor=owner:IsA("BasePart") and owner or owner.PrimaryPart or owner:FindFirstChildWhichIsA("BasePart",true)
+                    found[owner]=anchor or part
+                end
             end
         end
     end
@@ -279,7 +349,7 @@ local function nearby(root,t)
         if not part and obj:IsA("Attachment") and obj.Parent and obj.Parent:IsA("BasePart") then part=obj.Parent end
         if part then found[obj]=part end
     end
-    return found
+    return uniqueGifts(found)
 end
 local function eventKey(name)
     local key=name:lower():gsub("[%s_%-]","")
@@ -521,16 +591,13 @@ local function avoidOverlap()
     end
 end
 local function updatePriority()
-    local need=false
-    if shown>1 then
-        for i=1,shown do if pinPool[i].priority then need=true break end end
-    end
+    local need=shown>1
     if need then
         if not priorityLink then
             local waitTime=0
             priorityLink=game:GetService("RunService").PreRender:Connect(function(dt)
                 waitTime=waitTime+dt
-                if waitTime>=(eco and .1 or .05) then waitTime=0 avoidOverlap() end
+                if waitTime>=(eco and .16 or .075) then waitTime=0 avoidOverlap() end
             end)
         end
         avoidOverlap()
@@ -556,6 +623,8 @@ local function cleanPlace(s)
 end
 -- Nombres de referencia: https://blox-fruits.fandom.com/wiki/Category:Locations
 -- El texto mostrado prevalece sobre los alias. 0 identifica nombres compartidos.
+local known={}
+do
 local catalog={
  [1]={
     "Pirate Starter|Pirate Starter Island|Isla inicial pirata|Isla de inicio pirata",
@@ -598,14 +667,40 @@ local catalog={
     "Starter Island|Isla inicial",
  }
 }
-local known={}
 for number,group in pairs(catalog) do
     for _,entry in ipairs(group) do
         for alias in entry:gmatch("[^|]+") do known[alias:lower()]=number end
     end
 end
+end
 local titleNames={islandname=true,islandtitle=true,locationname=true,locationtitle=true,areaname=true,areatitle=true}
 
+
+-- Anuncios públicos de la interfaz, sin chat ni nombres de jugadores.
+local announcements={}
+local function publicAnnouncement(title)
+    local low=title:lower()
+    if low:find("gacha",1,true) or low:find("zioles",1,true) then
+        local minutes=tonumber(low:match("vuelve en (%d+) minuto") or low:match("come back in (%d+) minute") or
+            low:match("disponible en (%d+) minuto") or low:match("available in (%d+) minute"))
+        if minutes and minutes>0 and minutes<=1440 then
+            local t=now()
+            if not announcements.gachaNoticeAt or announcements.gachaNoticeAt<=t or announcements.gachaMinutes~=minutes then
+                announcements.gachaNoticeAt,announcements.gachaMinutes=t+60*minutes,minutes
+            end
+        end
+    end
+    local n=tonumber(low:match("el evento de regalos comenzara en (%d+) minuto") or
+        low:match("el evento de regalos comenzará en (%d+) minuto") or
+        low:match("the gift event will start in (%d+) minute") or
+        low:match("the present event will start in (%d+) minute"))
+    if not n or n<1 or n>180 then return end
+    local t=now()
+    if not announcements.giftNoticeAt or announcements.giftNoticeAt<=t or announcements.noticeMinutes~=n then
+        announcements.giftNoticeAt=t+n*60
+        announcements.noticeMinutes=n
+    end
+end
 
 local function visibleBanner(o)
     if not o:IsA("TextLabel") or o.TextTransparency>=.95 or o:IsDescendantOf(screen) then return end
@@ -622,6 +717,7 @@ local function visibleBanner(o)
     local title=cleanPlace(o.ContentText)
     local raw=cleanPlace(o.Text)
     if title=="" then title=raw end
+    if #title<=110 and title:find("%d") then publicAnnouncement(title) end
     if #title<2 or #title>64 or title:find("[%d:]") then return end
     local bracket=tostring(o.ContentText or ""):match("^%s*<[^<>]+>%s*$")
     if title:lower()=="sea" or title:lower()=="mar" or title:lower()=="the sea" or title:lower()=="zona segura" then return end
@@ -863,6 +959,7 @@ local function sync(key)
 end
 
 
+
 local function mapPage(gift,t,details)
     local found,total,root=scan(gift)
     local index=gift and 6 or 2
@@ -906,7 +1003,13 @@ local function mapPage(gift,t,details)
     if gift then return picking and "Haz clic en la caja visible. Repite para quitar tu marca." or string.format("Posibles por nombre · Fotogramas ≥120 ms: %d · Máx. %.0f ms",longFrames,maxDt*1000) end
     return "Amarillo = natural  ·  ≈ zona cercana  ·  "..(lastPlace and ("Última zona: "..lastPlace) or "Sin llegadas registradas")
 end
+local function announcementRow(t)
+    if announcements.giftNoticeAt and announcements.giftNoticeAt>t then
+        row("Evento de regalos","≈ Desde el aviso de la pantalla",duration(announcements.giftNoticeAt-t),gold)
+    end
+end
 local function eventsPage(t)
+    announcementRow(t)
     local k=raid()
     actions(syncText(k,t),alerts and "Avisos · Sí" or "Avisos · No")
     if k then
@@ -927,7 +1030,7 @@ local function eventsPage(t)
         if valid(ends) and ends>t then label="Tiempo restante · servidor" value=duration(ends-t) end
         row(names[eventKey(obj.Name)] or obj.Name,label,value,mint)
     end
-    if #ordered==0 then row(events and "Sin eventos activos" or "Actividad sin publicar","El horario y la actividad se leen por separado.","",dim) end
+    if #ordered==0 and not (announcements.giftNoticeAt and announcements.giftNoticeAt>t) then row(events and "Sin eventos activos" or "Actividad sin publicar","El horario y la actividad se leen por separado.","",dim) end
     if k then row("Referencia del ciclo",k=="Factory" and "Desde el final de la fábrica" or "Desde el inicio del asalto",cfg.intervals[k]/60 .." min",gold) end
     return "El botón de sincronización requiere dos clics. Los avisos solo aparecen al abrir."
 end
@@ -955,6 +1058,42 @@ local function shopPage(t)
     if not items or #items==0 then row(items and "Sin existencias" or "Sin datos de tienda","Esperando una actualización del servidor.","",dim) end
     return "La tienda solo muestra información. No realiza compras."
 end
+-- Solo campos explícitos del calendario del proyecto y datos del jugador local.
+local function publicRows(t)
+    announcementRow(t)
+    local gacha=tonumber(field(player,"NextGachaTime") or field(schedule(),"NextGachaTime"))
+    if valid(gacha) and gacha>t then
+        row("Gacha · próximo giro","Hora publicada para esta sesión",duration(gacha-t),mint)
+    elseif announcements.gachaNoticeAt and announcements.gachaNoticeAt>t then
+        row("Gacha · próximo giro","≈ Desde el aviso de la pantalla",duration(announcements.gachaNoticeAt-t),gold)
+    else
+        row("Gacha · próximo giro","Sin aviso ni fecha disponible","Sin horario",dim)
+    end
+    local function odds(folder,label)
+        local seen=0
+        if folder then
+            for _,reward in ipairs(folder:GetChildren()) do
+                local pct=tonumber(field(reward,"ChancePercent"))
+                if pct and pct>=0 and pct<=100 then
+                    row(reward.Name,label.." · porcentaje anunciado",tostring(pct).." %",sky)
+                    seen=seen+1
+                end
+            end
+        end
+        if seen==0 then row(label.." · probabilidades","Sin porcentajes publicados para Atlas","Sin datos",dim) end
+    end
+    odds(RS:FindFirstChild("GachaOdds"),"Gacha")
+    odds(RS:FindFirstChild("EventRewardOdds"),"Eventos")
+    local natural,dropped,unknown=0,0,0
+    for fruit in pairs(fruits) do
+        local origin=tostring(field(fruit,"Origin") or field(fruit,"SpawnType")):lower()
+        if origin=="natural" then natural=natural+1
+        elseif origin=="dropped" or origin=="playerdrop" then dropped=dropped+1
+        else unknown=unknown+1 end
+    end
+    row("Frutas · origen indicado","Soltadas: "..dropped.." · Sin origen: "..unknown,natural.." naturales",yellow)
+    row("Regalos · actividad","Avisos de evento y cajas son independientes",layers[6] and "Activo" or "Apagado",purple)
+end
 local function home(t)
     actions(syncText("Fruit",t),alerts and "Avisos · Sí" or "Avisos · No")
     local k=raid()
@@ -977,6 +1116,7 @@ local function home(t)
             row(names[key],sub,v,colorOf(s))
         end
     end
+    publicRows(t)
     if lastPlace then
         row("Última llegada","Referencia de esta sesión",lastPlace,sky)
         local listed={}
