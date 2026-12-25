@@ -1,4 +1,4 @@
--- Fruit Atlas 4.4 • LocalScript de StarterPlayerScripts. Sin bibliotecas externas.
+-- Fruit Atlas 4.4.1 • LocalScript de StarterPlayerScripts. Sin bibliotecas externas.
 local cfg = {radius=1500, maxPins=12, normal=0.5, eco=1.5,
     intervals={Fruit=3600,Factory=5400,Pirate=4500}, weekendFruit=2700,
     warnBefore=300, maxRows=120}
@@ -162,7 +162,7 @@ local labels={gift=true,present=true,regalo=true,giftbox=true,presentbox=true,
     xmasgift=true,xmaspresent=true,holidaygift=true,holidaypresent=true,
     bluegift=true,bluepresent=true,regalonavideno=true}
 local candidates,marks={},{}
-local lastQuery=-math.huge
+
 local picking=false
 local function tagChange(obj)
     gifts[obj]=nil
@@ -191,28 +191,85 @@ local function giftRoot(part)
     end
     return best
 end
+-- Un índice local construido por lotes. El filtro por distancia se aplica en scan().
+-- No consultamos un cubo completo cada tres segundos.
+local indexStarted,scanning=false,false
+local stack,addQueue,first,last={}, {},1,0
+local worker,watcher=nil,nil
+local function indexOne(o)
+    if not o.Parent or not (o:IsA("BasePart") or o:IsA("Model")) then return end
+    local name=o.Name:lower()
+    if not (name:find("gift",1,true) or name:find("present",1,true) or name:find("regalo",1,true)) then return end
+    if labels[name:gsub("[%s_%-%.]",""):gsub("%d+$","")] then candidates[o]=true end
+end
+local function workBatch()
+    local start=os.clock()
+    local budget=eco and .00035 or .00075
+    local max=eco and 48 or 110
+    for i=1,max do
+        local item=nil
+        if first<=last then
+            item=addQueue[first]
+            addQueue[first]=nil
+            first=first+1
+            if first>last then first,last=1,0 end
+        elseif #stack>0 then
+            local batch=stack[#stack]
+            item=batch[#batch]
+            batch[#batch]=nil
+            if #batch==0 then stack[#stack]=nil end
+            if item.Parent then
+                local children=item:GetChildren()
+                if #children>0 then stack[#stack+1]=children end
+            end
+        else
+            scanning=false
+            if worker then worker:Disconnect() worker=nil end
+            return
+        end
+        indexOne(item)
+        if i%4==0 and os.clock()-start>=budget then break end
+    end
+end
+local function scheduleBatch()
+    if not worker and alive then
+        worker=game:GetService("RunService").Heartbeat:Connect(workBatch)
+    end
+end
+local function beginIndex()
+    if indexStarted then return end
+    indexStarted,scanning=true,true
+    watcher=workspace.DescendantAdded:Connect(function(o)
+        if not alive then return end
+        last=last+1
+        addQueue[last]=o
+        scheduleBatch()
+    end)
+    local top=workspace:GetChildren()
+    if #top>0 then stack[1]=top end
+    scheduleBatch()
+end
+local function endIndex()
+    if worker then worker:Disconnect() worker=nil end
+    if watcher then watcher:Disconnect() watcher=nil end
+    stack,addQueue,candidates={}, {},{}
+    first,last,indexStarted,scanning=1,0,false,false
+end
+listen(screen.Destroying,endIndex)
 local function nearby(root,t)
     if not root then return {} end
-    if t-lastQuery>=(eco and 6 or 3) then
-        lastQuery=t
-        candidates={}
-        local center=root.Position
-        local radius2=cfg.radius*cfg.radius
-        local span=cfg.radius*2
-        local parts=workspace:GetPartBoundsInBox(CFrame.new(center),Vector3.new(span,span,span))
-        for _,part in ipairs(parts) do
-            -- Descarta las esquinas del cuadrado antes de examinar el modelo.
-            local pos=part.Position
-            local dx,dz=pos.X-center.X,pos.Z-center.Z
-            if part.Transparency<1 and dx*dx+dz*dz<=radius2 then
-                local obj=giftRoot(part)
-                if obj and not gifts[obj] and not candidates[obj] then candidates[obj]=part end
+    beginIndex()
+    local found={}
+    for obj in pairs(candidates) do
+        if not obj:IsDescendantOf(workspace) then
+            candidates[obj]=nil
+        else
+            local part=obj:IsA("BasePart") and obj or (obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart",true))
+            if part and (not obj:IsA("BasePart") or part.Transparency<1) then
+                local owner=giftRoot(part)
+                if owner and not gifts[owner] then found[owner]=part end
             end
         end
-    end
-    local found={}
-    for obj,part in pairs(candidates) do
-        if part:IsDescendantOf(workspace) and part.Transparency<1 then found[obj]=part end
     end
     for obj,part in pairs(marks) do
         if part:IsDescendantOf(workspace) then found[obj]=part else marks[obj]=nil end
@@ -469,7 +526,13 @@ local function updatePriority()
         for i=1,shown do if pinPool[i].priority then need=true break end end
     end
     if need then
-        if not priorityLink then priorityLink=game:GetService("RunService").PreRender:Connect(avoidOverlap) end
+        if not priorityLink then
+            local waitTime=0
+            priorityLink=game:GetService("RunService").PreRender:Connect(function(dt)
+                waitTime=waitTime+dt
+                if waitTime>=(eco and .1 or .05) then waitTime=0 avoidOverlap() end
+            end)
+        end
         avoidOverlap()
     elseif priorityLink then
         priorityLink:Disconnect() priorityLink=nil
@@ -543,6 +606,7 @@ for number,group in pairs(catalog) do
 end
 local titleNames={islandname=true,islandtitle=true,locationname=true,locationtitle=true,areaname=true,areatitle=true}
 
+
 local function visibleBanner(o)
     if not o:IsA("TextLabel") or o.TextTransparency>=.95 or o:IsDescendantOf(screen) then return end
     local v=o
@@ -614,7 +678,12 @@ local function approximateIsland(p,n)
 end
 -- Lectura limitada a la banda superior, sin recorrer etiquetas o el mapa entero.
 local elapsed=0
+local longFrames,maxDt=0,0
 listen(game:GetService("RunService").Heartbeat,function(dt)
+    if layers[6] or page==6 then
+        if dt>=.120 then longFrames=longFrames+1 end
+        maxDt=math.max(maxDt,dt)
+    end
     elapsed=elapsed+dt
     if elapsed<.6 then return end
     elapsed=0
@@ -793,6 +862,7 @@ local function sync(key)
     end
 end
 
+
 local function mapPage(gift,t,details)
     local found,total,root=scan(gift)
     local index=gift and 6 or 2
@@ -801,7 +871,7 @@ local function mapPage(gift,t,details)
     put(tabs[index],tabNames[index]..(enabled and (" · "..#found) or ""))
     if details and gift then
         actions(toggle,picking and "Cancelar" or "Marcar caja")
-        hero("Regalos cercanos","Radio horizontal · "..cfg.radius.." studs",tostring(total),"Puntos cargados",purple)
+        hero("Regalos cercanos","Radio horizontal · "..cfg.radius.." studs",tostring(total),scanning and "Indexando…" or "Puntos cargados",purple)
     elseif details then
         actions(filters[filter],toggle)
         local value,source=clock("Fruit",t)
@@ -833,7 +903,7 @@ local function mapPage(gift,t,details)
     if not details then return end
     if not root then return "Esperando al personaje para medir distancias." end
     if #found==0 then row(gift and "Sin regalos a la vista" or "Sin coincidencias",gift and "Pulsa Marcar caja y haz clic sobre ella." or "Prueba otro filtro o revisa los datos disponibles.","",dim) end
-    if gift then return picking and "Haz clic en la caja visible. Repite para quitar tu marca." or "Posible regalo = coincidencia por nombre. Puede ser decoración." end
+    if gift then return picking and "Haz clic en la caja visible. Repite para quitar tu marca." or string.format("Posibles por nombre · Fotogramas ≥120 ms: %d · Máx. %.0f ms",longFrames,maxDt*1000) end
     return "Amarillo = natural  ·  ≈ zona cercana  ·  "..(lastPlace and ("Última zona: "..lastPlace) or "Sin llegadas registradas")
 end
 local function eventsPage(t)
@@ -927,6 +997,7 @@ local screens={home,function(t) return mapPage(false,t,true) end,moonPage,events
 local lastWarn={}
 local function paint()
     local t=now()
+    if indexStarted and not layers[6] and page~=6 then endIndex() end
     shown,used=0,0
     for i,b in ipairs(tabs) do
         local isLayer=layers[i]~=nil
@@ -1009,7 +1080,8 @@ local function choose(n)
     update()
 end
 local function switchLayer(i)
-    if i==6 then lastQuery=-math.huge end
+
+    if i==6 and not layers[i] then longFrames,maxDt=0,0 end
     layers[i]=not layers[i]
     update()
 end
