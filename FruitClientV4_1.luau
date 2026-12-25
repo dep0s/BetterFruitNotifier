@@ -1,9 +1,146 @@
--- Fruit Atlas 4.4.2 • LocalScript de StarterPlayerScripts. Sin bibliotecas externas.
+-- Fruit Atlas 4.5 • Menú lateral, tienda y valores de Blox Fruits Values.
+-- En Studio usa un LocalScript en StarterPlayerScripts y una copia como Script
+-- en ServerScriptService con HTTP habilitado para compartir la consulta web.
 local cfg = {radius=1500, maxPins=12, normal=0.5, eco=1.5,
     intervals={Fruit=3600,Factory=5400,Pirate=4500}, weekendFruit=2700,
     warnBefore=300, maxRows=120}
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
+-- Solo se leen los dos paneles vigentes. Descarta historial, anuncios y scripts.
+local market={url="https://bloxfruitsvalues.com/stock",key="AtlasDealerStock45",
+    shops={"blox-fruit-dealer","mirage-dealer"},period={14400,7200},
+    cache={},retryAt=0,failures=0,busy=false}
+function market.parse(html,i,t)
+    if type(html)~="string" or #html>2500000 then return end
+    local start=html:find('data-shop="'..market.shops[i]..'"',1,true)
+    if not start then return end
+    local stop=html:find("</section>",start,true)
+    if not stop or stop-start>250000 then return end
+    local panel=html:sub(start,stop-1)
+    if not panel:match('^[^>]*data%-status="live"') then return end
+    local stamp=panel:match('<time[^>]-[dD]ate[Tt]ime="([^"]+)"')
+    local date=stamp and DateTime.fromIsoDate(stamp)
+    local due=date and date.UnixTimestamp
+    if not due or due<=t or due>t+market.period[i] then return end
+    local items,seen={},{}
+    for tag,body in panel:gmatch("(<li%s[^>]*>)(.-)</li>") do
+        if tag:find('data-slot="dealer-tile"',1,true) then
+            local name=body:match('<a [^>]-href="[^"]-/items/[^"]+"[^>]*>([^<]+)</a>')
+            if not name or #name>48 or name:find("[%c<>]") then return end
+            local price=body:match('<dd [^>]-data%-slot="dealer%-price"[^>]*>([^<]+)</dd>') or ""
+            if not seen[name] then
+                seen[name]=true
+                table.insert(items,{name=name,beli=price:match("([%d,]+)%s+Beli"),
+                    robux=price:match("([%d,]+)%s+Robux")})
+            end
+        end
+    end
+    if #items>0 then return {items=items,due=due} end
+end
+function market.read(get)
+    local success,html=pcall(get,market.url)
+    local t=workspace:GetServerTimeNow()
+    local nextTime=t+14400
+    local failed=false
+    for i=1,2 do
+        local ok,data=pcall(market.parse,success and html or nil,i,t)
+        if ok and data then market.cache[tostring(i)]=data end
+        local entry=market.cache[tostring(i)]
+        if entry and entry.due>t then
+            nextTime=math.min(nextTime,entry.due)
+        else
+            market.cache[tostring(i)]=nil
+            failed=true
+        end
+    end
+    market.failures=failed and math.min(5,market.failures+1) or 0
+    if failed then nextTime=math.min(nextTime,t+math.min(600,30*2^market.failures)) end
+    market.retryAt=nextTime
+    market.busy=false
+end
+-- Valores físicos de intercambio, independientes del inventario y del precio en Beli.
+local prices={key="AtlasFruitValues45",data={},total=0,retryAt=0,busy=false,alpha=false}
+function prices.read(get)
+    local result,seen={},{}
+    local expected=0
+    local function add(name,amount)
+        if not name or not amount or #name>48 or name:find("[%c<>]") or seen[name] then return end
+        local num,unit=amount:match("^(%d+%.?%d*)([KMB]?)$")
+        if not num or #amount>14 then return end
+        seen[name]=true
+        table.insert(result,{name=name,value=amount,weight=tonumber(num)*(({K=1e3,M=1e6,B=1e9})[unit] or 1)})
+    end
+    local function fetch(path)
+        local ok,body=pcall(get,"https://bloxfruitsvalues.com/"..path)
+        if ok and type(body)=="string" and #body<3000000 then return body end
+        return ""
+    end
+    local function readCards(html)
+        expected=tonumber(html:match('data%-testid="result%-count"[^>]*>(%d+)')) or expected
+        local pos=1
+        while true do
+            local a,b,name=html:find('data%-name="([^"]+)"',pos)
+            if not a then break end
+            local nextCard=html:find('data-name="',b+1,true)
+            local tile=html:sub(b,math.min(b+26000,(nextCard or #html)-1))
+            if tile:find('aria-label="Open ',1,true) then
+                add(name,tile:match('data%-testid="list%-reading" data%-value="([^"]+)"'))
+            end
+            pos=nextCard or #html
+        end
+    end
+    readCards(fetch("value-list/fruits"))
+    if expected>#result then readCards(fetch("value-list/fruits?page=2")) end
+    -- La lista paginada a veces se entrega vacía. Las fichas públicas incluyen
+    -- los valores de las frutas vecinas. Solo se consultan las que hagan falta.
+    for _,key in ipairs({"diamond","ice","rocket"}) do
+        if expected>0 and #result>=expected then break end
+        local html=fetch("items/"..key)
+        local pos=1
+        while true do
+            local a,b=html:find('data-slot="trail-row"',pos,true)
+            if not a then break end
+            local stop=html:find("</a>",b,true)
+            if not stop then break end
+            local body=html:sub(b,stop-1)
+            if body:find("<img",1,true) then
+                local name,amount=body:match('>([^<>]+)</span><span [^>]+>([%d%.]+[KMB])</span>$')
+                add(name,amount)
+            end
+            pos=stop+4
+        end
+    end
+    local t=workspace:GetServerTimeNow()
+    if #result>0 then
+        prices.data,prices.total,prices.fetched=result,expected,t
+        prices.dirty=true
+    end
+    prices.retryAt=t+((expected>0 and #result>=expected) and 7200 or 600)
+    prices.busy=false
+end
+if not Players.LocalPlayer and game:GetService("RunService"):IsServer() then
+    local http=game:GetService("HttpService")
+    if RS:FindFirstChild(market.key) then return end
+    local feed=Instance.new("StringValue")
+    feed.Name=market.key
+    feed.Parent=RS
+    task.spawn(function()
+        local values=Instance.new("StringValue")
+        values.Name=prices.key
+        values.Parent=RS
+        while values.Parent==RS do
+            prices.read(function(url) return http:GetAsync(url,true) end)
+            values.Value=http:JSONEncode({data=prices.data,total=prices.total,fetched=prices.fetched,retryAt=prices.retryAt})
+            task.wait(math.max(1,prices.retryAt-workspace:GetServerTimeNow()))
+        end
+    end)
+    while feed.Parent==RS do
+        market.read(function(url) return http:GetAsync(url,true) end)
+        feed.Value=http:JSONEncode({stock=market.cache,retryAt=market.retryAt})
+        task.wait(math.max(1,market.retryAt-workspace:GetServerTimeNow()))
+    end
+    return
+end
 local Light = game:GetService("Lighting")
 local Tags = game:GetService("CollectionService")
 local player = Players.LocalPlayer
@@ -421,27 +558,29 @@ local function right(o) o.TextXAlignment=Enum.TextXAlignment.Right return o end
 local function outline(o) new("UIStroke",o,{Color=hex("37415E"),Thickness=1,ApplyStrokeMode=Enum.ApplyStrokeMode.Border}) end
 -- Barra de acceso directo. Los dos botones + solo controlan las listas.
 local layers={[2]=false,[6]=false}
-local tabNames={"Inicio","Frutas","Luna","Eventos","Tienda","Regalos"}
+local tabNames={"Inicio","Frutas","Luna","Eventos","Tienda","Regalos","Precios"}
 local tabs,more={},{}
-local bar=frame(screen,0,0,594,40,bg,12)
-bar.AnchorPoint=Vector2.new(.5,0)
-bar.Position=UDim2.new(.5,0,0,43)
-outline(bar)
+local dock={folded=false}
+local bar=frame(screen,0,0,138,290,bg,12)
+bar.BackgroundTransparency=1
+bar.AnchorPoint=Vector2.new(1,0)
+local fold=button(screen,0,0,94,30,"Atlas  ›",bg)
+fold.AnchorPoint=Vector2.new(1,0)
+fold.TextSize=13
+outline(fold)
 local barScale=new("UIScale",bar)
-local cursor=5
-for i,name in ipairs(tabNames) do
+for pos,i in ipairs({1,2,4,6,5,3,7}) do
     local wide=layers[i]~=nil
-    local width=wide and 92 or 76
-    tabs[i]=button(bar,cursor,5,width,30,name,card)
+    local y=(pos-1)*42
+    local width=wide and 100 or 84
+    local tile=frame(bar,wide and 0 or 46,y,wide and 138 or 92,38,bg,11)
+    tabs[i]=button(tile,wide and 34 or 4,3,width,32,tabNames[i],card)
     tabs[i].TextSize=13
-    cursor=cursor+width+4
     if wide then
-        more[i]=button(bar,cursor-2,5,30,30,"+",raised)
+        more[i]=button(tile,3,3,28,32,"+",raised)
         more[i].TextSize=18
-        cursor=cursor+32
     end
 end
-bar.Size=px(cursor+1,40)
 local window=frame(screen,0,0,382,264,bg,14)
 window.Visible=false
 outline(window)
@@ -449,23 +588,16 @@ local scale=new("UIScale",window)
 local lunarBadge
 local function resize()
     local size=screen.AbsoluteSize
-    local narrow=size.X<525
-    local width=narrow and 294 or cursor+1
-    local height=narrow and 74 or 40
-    bar.Size=px(width,height)
-    local x,y=5,5
-    for i,b in ipairs(tabs) do
-        if narrow and i==4 then x,y=5,39 end
-        b.Position=px(x,y)
-        x=x+(more[i] and 96 or 80)
-        if more[i] then more[i].Position=px(x-2,y) x=x+32 end
-    end
-    local factor=math.max(.1,math.min(1,(size.X-12)/width))
+    local stack=size.X<480 and size.Y>520
+    local factor=math.clamp(math.min((size.Y-52)/290,stack and .88 or (size.X-24)/520),.3,1)
     barScale.Scale=factor
-    local top=math.ceil(height*factor)+51
-    if lunarBadge then lunarBadge.Position=UDim2.new(.5,0,0,top) end
-    window.Position=px(10,top)
-    scale.Scale=math.max(.1,math.min(1,(size.X-20)/382,(size.Y-top-8)/264))
+    fold.Position=UDim2.new(1,-8,0,5)
+    bar.Position=UDim2.new(1,-8,0,40)
+    local top=stack and math.ceil(290*factor)+48 or 40
+    local rightMargin=stack and 8 or math.ceil(138*factor)+16
+    scale.Scale=math.max(.1,math.min(1,(size.X-rightMargin-8)/382,(size.Y-top-8)/264))
+    window.Position=px(math.max(4,math.floor(size.X-rightMargin-382*scale.Scale)),top)
+    if lunarBadge then lunarBadge.Position=UDim2.new(.5,0,0,40) end
 end
 listen(screen:GetPropertyChangedSignal("AbsoluteSize"),resize) resize()
 local heading=text(window,12,8,103,26,"",16,ink,bold)
@@ -921,7 +1053,7 @@ local function count(map)
     for _ in pairs(map) do n=n+1 end
     return n
 end
-local function stock()
+function market.serverStock()
     local shop=RS:FindFirstChild("ShopStock")
     if not shop then return nil end
     local items={}
@@ -1008,7 +1140,7 @@ local function announcementRow(t)
         row("Evento de regalos","≈ Desde el aviso de la pantalla",duration(announcements.giftNoticeAt-t),gold)
     end
 end
-local function eventsPage(t)
+function dock.eventsPage(t)
     announcementRow(t)
     local k=raid()
     actions(syncText(k,t),alerts and "Avisos · Sí" or "Avisos · No")
@@ -1034,7 +1166,7 @@ local function eventsPage(t)
     if k then row("Referencia del ciclo",k=="Factory" and "Desde el final de la fábrica" or "Desde el inicio del asalto",cfg.intervals[k]/60 .." min",gold) end
     return "El botón de sincronización requiere dos clics. Los avisos solo aparecen al abrir."
 end
-local function moonPage(t)
+function dock.moonPage(t)
     local v,s,label,status,hour=lunar(t)
     local allowManual=s=="Manual" or s=="Falta referencia"
     actions(pinned and "Quitar reloj" or "Fijar reloj",allowManual and (manualNights>0 and ("Noche "..manualNights.." / 8") or "Elegir noche") or nil)
@@ -1047,9 +1179,69 @@ local function moonPage(t)
     if s=="Servidor" then return "Hora del servidor · tiempo restante en horas, minutos y segundos." end
     return "Estimación · una fase por noche y velocidad constante. No es una fecha oficial."
 end
-local function shopPage(t)
+market.buttons={}
+for i,label in ipairs({"Normal","Mirage","Servidor"}) do
+    local b=button(window,10,202,116,26,label)
+    b.TextSize=12
+    b.Visible=false
+    market.buttons[i]=b
+end
+function market.poll(t)
+    local feed=RS:FindFirstChild(market.key)
+    if feed and feed:IsA("StringValue") then
+        if feed.Value~=market.last then
+            market.last=feed.Value
+            local ok,result=pcall(function() return game:GetService("HttpService"):JSONDecode(feed.Value) end)
+            if ok and type(result)=="table" and type(result.stock)=="table" then
+                market.cache=result.stock
+                market.retryAt=tonumber(result.retryAt) or 0
+            end
+        end
+        return
+    end
+    if market.busy or t<market.retryAt then return end
+    market.busy=true
+    task.spawn(function()
+        if not alive or page~=5 then market.busy=false return end
+        -- Lectura opcional para entornos con HTTP directo. Nunca ejecutar el HTML.
+        market.read(function(url) return game:HttpGet(url,true) end)
+    end)
+end
+function dock.shopPage(t)
     actions(nil,nil)
-    local items=stock()
+    local hasLocal=RS:FindFirstChild("ShopStock")~=nil
+    if not market.selected then market.selected=hasLocal and 3 or 1 end
+    if not hasLocal and market.selected==3 then market.selected=1 end
+    local i=market.selected
+    local width=hasLocal and 116 or 178
+    for j,b in ipairs(market.buttons) do
+        b.Visible=j<3 or hasLocal
+        b.Size=px(width,26)
+        b.Position=px(10+(j-1)*(width+(hasLocal and 7 or 6)),202)
+        b.BackgroundColor3=j==i and (j==2 and purple or mint) or raised
+        b.TextColor3=j==i and bg or ink
+    end
+    if i<=2 then
+        market.poll(t)
+        local title=i==1 and "Tienda normal" or "Isla Mirage"
+        local color=i==1 and mint or purple
+        local entry=market.cache[tostring(i)]
+        if entry and entry.due>t then
+            hero(title,#entry.items.." frutas disponibles",duration(entry.due-t),"Renovación",color)
+            for _,fruit in ipairs(entry.items) do
+                row(fruit.name,fruit.robux and (fruit.robux.." Robux") or "Stock publicado",
+                    fruit.beli and (fruit.beli.." Beli") or "Disponible",color)
+            end
+            return "Blox Fruits Values · Stock público, puede variar en servidores privados."
+        end
+        local waiting=market.busy or t>=market.retryAt
+        hero(title,"Blox Fruits Values",waiting and "Consultando…" or duration(market.retryAt-t),
+            waiting and "Stock público" or "Reintento",dim)
+        row(waiting and "Buscando frutas…" or "Sin stock confirmado",
+            waiting and "Esperando el listado vigente." or "La página no respondió o el listado ya venció.","",dim)
+        return "bloxfruitsvalues.com/stock · Solo se muestran listas vigentes."
+    end
+    local items=market.serverStock()
     local v,s=clock("Shop",t)
     hero("Renovación",items and (#items.." artículos disponibles") or "Inventario no publicado",v,s,colorOf(s))
     for _,item in ipairs(items or {}) do
@@ -1094,7 +1286,7 @@ local function publicRows(t)
     row("Frutas · origen indicado","Soltadas: "..dropped.." · Sin origen: "..unknown,natural.." naturales",yellow)
     row("Regalos · actividad","Avisos de evento y cajas son independientes",layers[6] and "Activo" or "Apagado",purple)
 end
-local function home(t)
+function dock.home(t)
     actions(syncText("Fruit",t),alerts and "Avisos · Sí" or "Avisos · No")
     local k=raid()
     local nextKey,left,verified=nil,math.huge,0
@@ -1133,8 +1325,70 @@ local function home(t)
     return "Servidor = fecha publicada  ·  Estimado = ciclo calculado  ·  Manual = tu referencia"
 end
 
-local screens={home,function(t) return mapPage(false,t,true) end,moonPage,eventsPage,shopPage,function(t) return mapPage(true,t,true) end}
-local lastWarn={}
+prices.search=round(new("TextBox",window,{Position=px(10,45),Size=px(242,40),
+    BackgroundColor3=card,BorderSizePixel=0,TextColor3=ink,PlaceholderColor3=dim,
+    PlaceholderText="Buscar fruta…",Text="",Font=normal,TextSize=14,ClearTextOnFocus=false,
+    TextXAlignment=Enum.TextXAlignment.Left,Visible=false}),9)
+new("UIPadding",prices.search,{PaddingLeft=UDim.new(0,10),PaddingRight=UDim.new(0,8)})
+prices.sort=button(window,258,45,114,40,"Valor ↓",raised)
+prices.sort.Visible=false
+prices.sort.TextSize=13
+function prices.poll(t)
+    local feed=RS:FindFirstChild(prices.key)
+    if feed and feed:IsA("StringValue") then
+        if feed.Value~=prices.last then
+            prices.last=feed.Value
+            local ok,v=pcall(function() return game:GetService("HttpService"):JSONDecode(feed.Value) end)
+            if ok and type(v)=="table" and type(v.data)=="table" then
+                prices.data,prices.total,prices.fetched=v.data,v.total,v.fetched
+                prices.retryAt=v.retryAt or 0
+                prices.dirty=true
+            end
+        end
+        return
+    end
+    if prices.busy or t<prices.retryAt then return end
+    prices.busy=true
+    task.spawn(function()
+        if not alive or page~=7 then prices.busy=false return end
+        prices.read(function(url)
+            if not alive then error("closed") end
+            return game:HttpGet(url,true)
+        end)
+    end)
+end
+function prices.view(t)
+    actions(nil,nil)
+    prices.poll(t)
+    put(prices.sort,prices.alpha and "Nombre A–Z" or "Valor ↓")
+    if prices.dirty then
+        table.sort(prices.data,function(a,b)
+            if prices.alpha or a.weight==b.weight then return a.name<b.name end
+            return a.weight>b.weight
+        end)
+        prices.dirty=false
+    end
+    local query=prices.search.Text:lower():match("^%s*(.-)%s*$")
+    local n=0
+    for _,item in ipairs(prices.data) do
+        if item.name:lower():find(query,1,true) then
+            n=n+1
+            row(item.name,"Valor de intercambio · Física",item.value,item.weight>=100000000 and gold or mint)
+        end
+    end
+    if #prices.data==0 then
+        local pending=prices.busy or t>=prices.retryAt
+        row(pending and "Consultando precios…" or "Sin datos de precios",
+            pending and "Cargando la lista de Blox Fruits Values." or "Reintento automático",pending and "" or duration(prices.retryAt-t),dim)
+    elseif n==0 then
+        row("Sin resultados","Busca por el nombre en inglés.","",dim)
+    end
+    local partial=prices.total==0 or #prices.data<prices.total
+    local age=prices.fetched and (" · hace "..math.max(0,math.floor((t-prices.fetched)/60)).." min") or ""
+    return "Blox Fruits Values · "..n.." frutas"..(partial and " · parcial" or "")..age
+end
+dock.screens={dock.home,function(t) return mapPage(false,t,true) end,dock.moonPage,dock.eventsPage,dock.shopPage,function(t) return mapPage(true,t,true) end,prices.view}
+dock.lastWarn={}
 local function paint()
     local t=now()
     if indexStarted and not layers[6] and page~=6 then endIndex() end
@@ -1152,21 +1406,28 @@ local function paint()
     end
     if layers[2] and page~=2 then mapPage(false,t,false) end
     if layers[6] and page~=6 then mapPage(true,t,false) end
-    lunarBadge.Visible=pinned and not open
+    lunarBadge.Visible=pinned and (not open or dock.folded)
     if lunarBadge.Visible then
         local value,src=lunar(t)
         put(lunarBadge,"Luna llena · "..value.." · "..src)
         tint(lunarBadge,colorOf(src))
     end
     if not open then clearPins() return end
+    block.Visible=page~=7
+    prices.search.Visible=page==7
+    prices.sort.Visible=page==7
     measure(t)
     put(heading,page==1 and "Resumen" or tabNames[page])
     put(ecoBtn,eco and "Ahorro" or "Normal")
     put(seaBtn,(seaOverride==0 and "Auto · " or "").."Mar "..tostring(sea() or "?"))
-    local hint=screens[page](t)
+    if page~=5 then
+        for _,b in ipairs(market.buttons) do b.Visible=false end
+    end
+    local hint=dock.screens[page](t)
     clearPins()
-    local controls=actionA.Visible or actionB.Visible
-    list.Size=px(362,controls and 94 or 124)
+    local controls=page==5 or actionA.Visible or actionB.Visible
+    list.Position=px(10,page==7 and 91 or 102)
+    list.Size=px(362,page==7 and 137 or controls and 94 or 124)
     if actionA.Visible then actionA.Size=px(actionB.Visible and 178 or 362,26) end
     if actionB.Visible then
         actionB.Position=px(actionA.Visible and 194 or 10,202)
@@ -1178,16 +1439,16 @@ local function paint()
     local k=raid()
     if k and alerts and (page==1 or page==4) then
         local v,src,stamp=clock(k,t)
-        if stamp and stamp-t<=cfg.warnBefore and lastWarn[k]~=stamp then
+        if stamp and stamp-t<=cfg.warnBefore and dock.lastWarn[k]~=stamp then
             message(names[k].." · "..src.." · "..v)
-            lastWarn[k]=stamp
+            dock.lastWarn[k]=stamp
         end
     end
     put(footer,noticeUntil>t and notice or hint)
     tint(footer,noticeUntil>t and mint or dim)
 end
-local running=false
-local function activeUI() return alive and (open or pinned or layers[2] or layers[6]) end
+dock.running=false
+function dock.activeUI() return alive and (open or pinned or layers[2] or layers[6]) end
 local function refresh()
     if not alive then return end
     local ok,err=pcall(paint)
@@ -1198,44 +1459,76 @@ local function refresh()
 end
 local function update()
     refresh()
-    if running or not activeUI() then return end
-    running=true
+    if dock.running or not dock.activeUI() then return end
+    dock.running=true
     task.spawn(function()
-        while activeUI() do
+        while dock.activeUI() do
             local maps=layers[2] or layers[6] or page==2 or page==6
             task.wait(eco and cfg.eco or (maps and cfg.normal or 1))
             if not screen.Parent then cleanup() break end
-            if activeUI() then refresh() end
+            if dock.activeUI() then refresh() end
         end
-        running=false
+        dock.running=false
     end)
 end
 local function choose(n)
     picking=false
     page=page==n and 0 or n
     open=page~=0
-    window.Visible=open
+    window.Visible=open and not dock.folded
+    for _,b in ipairs(market.buttons) do b.Visible=false end
     pending,noticeUntil=nil,0
     list.CanvasPosition=Vector2.new(0,0)
     update()
 end
-local function switchLayer(i)
+function dock.switchLayer(i)
 
     if i==6 and not layers[i] then longFrames,maxDt=0,0 end
     layers[i]=not layers[i]
     update()
 end
-listen(lunarBadge.Activated,function() choose(3) end)
+function dock.foldMenu(hidden)
+    if hidden and page==7 and prices.search:IsFocused() then prices.search:ReleaseFocus() end
+    dock.folded=hidden
+    bar.Visible=not hidden
+    window.Visible=open and not hidden
+    put(fold,hidden and "‹  Atlas" or "Atlas  ›")
+    fold.BackgroundColor3=hidden and (layers[2] or layers[6] or pinned) and hex("275453") or bg
+    update()
+end
+listen(fold.Activated,function() dock.foldMenu(not dock.folded) end)
+listen(prices.search:GetPropertyChangedSignal("Text"),function()
+    if page==7 then list.CanvasPosition=Vector2.new(0,0) refresh() end
+end)
+listen(prices.sort.Activated,function()
+    prices.alpha=not prices.alpha
+    prices.dirty=true
+    list.CanvasPosition=Vector2.new(0,0)
+    refresh()
+end)
+listen(lunarBadge.Activated,function()
+    if dock.folded then dock.foldMenu(false) end
+    if page~=3 then choose(3) end
+end)
 listen(close.Activated,function() choose(0) end)
 for i,b in ipairs(tabs) do
     if layers[i]~=nil then
-        listen(b.Activated,function() switchLayer(i) end)
+        listen(b.Activated,function() dock.switchLayer(i) end)
         listen(more[i].Activated,function() choose(i) end)
     else
         listen(b.Activated,function() choose(i) end)
     end
 end
 listen(ecoBtn.Activated,function() eco=not eco update() end)
+for i,b in ipairs(market.buttons) do
+    listen(b.Activated,function()
+        if page~=5 then return end
+        market.selected=i
+        list.CanvasPosition=Vector2.new(0,0)
+        noticeUntil=0
+        update()
+    end)
+end
 listen(seaBtn.Activated,function()
     seaOverride=(seaOverride+1)%4
     pending=nil
@@ -1263,7 +1556,7 @@ update()
 -- Selección explícita de una pieza visible. No se envía al servidor.
 local input=game:GetService("UserInputService")
 listen(input.InputBegan,function(key,processed)
-    if not picking or processed or page~=6 then return end
+    if not picking or processed or page~=6 or dock.folded then return end
     if key.UserInputType~=Enum.UserInputType.MouseButton1 then return end
     local part=player:GetMouse().Target
     if not part or not part:IsA("BasePart") or part:IsA("Terrain") then
