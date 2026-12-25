@@ -1,5 +1,5 @@
--- Fruit Atlas 4.3 • LocalScript de StarterPlayerScripts. Sin bibliotecas externas.
-local cfg = {radius=500, maxPins=12, normal=0.5, eco=1.5,
+-- Fruit Atlas 4.4 • LocalScript de StarterPlayerScripts. Sin bibliotecas externas.
+local cfg = {radius=1500, maxPins=12, normal=0.5, eco=1.5,
     intervals={Fruit=3600,Factory=5400,Pirate=4500}, weekendFruit=2700,
     warnBefore=300, maxRows=120}
 local Players = game:GetService("Players")
@@ -52,9 +52,10 @@ local function valid(n)
 end
 local seaOverride,filter,eco,alerts=0,1,false,true
 local page,open=0,false
+local inferredSea
 local function sea()
     if seaOverride>0 then return seaOverride end
-    return tonumber(field(player,"Sea") or field(schedule(),"Sea") or field(workspace,"Sea") or field(RS,"Sea"))
+    return tonumber(field(player,"Sea") or field(schedule(),"Sea") or field(workspace,"Sea") or field(RS,"Sea")) or inferredSea
 end
 local keys={Fruit="NextFruitSpawnTime",Moon="NextFullMoonTime",Factory="NextFactoryRaidTime",
     Pirate="NextPirateRaidTime",Shop="NextRestockTime"}
@@ -195,10 +196,15 @@ local function nearby(root,t)
     if t-lastQuery>=(eco and 6 or 3) then
         lastQuery=t
         candidates={}
+        local center=root.Position
+        local radius2=cfg.radius*cfg.radius
         local span=cfg.radius*2
-        local parts=workspace:GetPartBoundsInBox(CFrame.new(root.Position),Vector3.new(span,span,span))
+        local parts=workspace:GetPartBoundsInBox(CFrame.new(center),Vector3.new(span,span,span))
         for _,part in ipairs(parts) do
-            if part.Transparency<1 then
+            -- Descarta las esquinas del cuadrado antes de examinar el modelo.
+            local pos=part.Position
+            local dx,dz=pos.X-center.X,pos.Z-center.Z
+            if part.Transparency<1 and dx*dx+dz*dz<=radius2 then
                 local obj=giftRoot(part)
                 if obj and not gifts[obj] and not candidates[obj] then candidates[obj]=part end
             end
@@ -292,7 +298,7 @@ local tabNames={"Inicio","Frutas","Luna","Eventos","Tienda","Regalos"}
 local tabs,more={},{}
 local bar=frame(screen,0,0,594,40,bg,12)
 bar.AnchorPoint=Vector2.new(.5,0)
-bar.Position=UDim2.new(.5,0,0,6)
+bar.Position=UDim2.new(.5,0,0,43)
 outline(bar)
 local barScale=new("UIScale",bar)
 local cursor=5
@@ -329,7 +335,7 @@ local function resize()
     end
     local factor=math.max(.1,math.min(1,(size.X-12)/width))
     barScale.Scale=factor
-    local top=math.ceil(height*factor)+14
+    local top=math.ceil(height*factor)+51
     if lunarBadge then lunarBadge.Position=UDim2.new(.5,0,0,top) end
     window.Position=px(10,top)
     scale.Scale=math.max(.1,math.min(1,(size.X-20)/382,(size.Y-top-8)/264))
@@ -368,7 +374,7 @@ local function row(title,sub,value,color)
         rows[used]=r
     end
     r.box.Visible=true
-    put(r.title,title) put(r.sub,sub) put(r.value,value or "") tint(r.value,color or mint)
+    tint(r.title,ink) put(r.title,title) put(r.sub,sub) put(r.value,value or "") tint(r.value,color or mint)
 end
 local function hero(a,b,c,d,color)
     put(headline,a) put(detail,b) put(timer,c) put(origin,d)
@@ -382,30 +388,239 @@ local function actions(a,b)
     if a then put(actionA,a) end
     if b then put(actionB,b) end
 end
+local yellow=hex("FFDF26")
 local pinPool,shown={},0
-local function pin(part,title,color)
+local function pin(part,title,color,priority,place)
     if shown>=cfg.maxPins*2 then return end
     shown=shown+1
     local b=pinPool[shown]
     if not b then
-        local guiPin=new("BillboardGui",screen,{Size=px(172,39),StudsOffsetWorldSpace=Vector3.new(0,3.5,0),
+        local guiPin=new("BillboardGui",screen,{Size=px(178,52),StudsOffsetWorldSpace=Vector3.new(0,3.5,0),
             AlwaysOnTop=true,Enabled=false})
-        local dot=frame(guiPin,81,1,10,10,color,5)
-        local tag=frame(guiPin,1,14,170,24,bg,8)
-        local label=text(tag,4,0,162,24,"",12,ink,bold)
+        local dot=frame(guiPin,84,1,10,10,color,5)
+        local tag=frame(guiPin,1,14,176,24,bg,8)
+        local label=text(tag,4,0,168,24,"",12,ink,bold)
         label.TextXAlignment=Enum.TextXAlignment.Center
-        b={gui=guiPin,dot=dot,label=label}
+        local caption=text(tag,4,20,168,16,"",11,dim)
+        caption.TextXAlignment=Enum.TextXAlignment.Center
+        b={gui=guiPin,dot=dot,label=label,tag=tag,caption=caption}
         pinPool[shown]=b
     end
     b.gui.Adornee=part b.gui.Enabled=true b.dot.BackgroundColor3=color
+    b.priority=priority==true
+    b.slot=0
+    b.gui.SizeOffset=Vector2.new(0,0)
+    b.tag.BackgroundColor3=b.priority and yellow or bg
+    tint(b.label,b.priority and bg or ink)
+    tint(b.caption,b.priority and bg or dim)
+    local showPlace=place and place~="Sin isla"
+    b.tag.Size=px(176,showPlace and 38 or 24)
+    b.caption.Visible=not not showPlace
+    put(b.caption,showPlace and place or "")
     put(b.label,title)
 end
+-- El orden de creación no garantiza prioridad entre dos BillboardGui.
+-- Mantener el marcador natural en su sitio y desplazar los que se le cruzan.
+local priorityLink
+local function avoidOverlap()
+    local camera=workspace.CurrentCamera
+    if not camera then return end
+    local placed={}
+    for pass=1,2 do
+        for i=1,shown do
+            local b=pinPool[i]
+            local obj=b.gui.Adornee
+            if obj and obj.Parent and b.priority==(pass==1) then
+                local pos,onScreen=camera:WorldToViewportPoint(obj.Position+b.gui.StudsOffsetWorldSpace)
+                local offset=0
+                if onScreen then
+                    local accepted=false
+                    for j=0,6 do
+                        local slot=math.ceil(j/2)*(j%2==0 and -1 or 1)
+                        local y=pos.Y-slot*56
+                        local free=(j==0 or (y>28 and y<camera.ViewportSize.Y-28))
+                        if free then
+                            for _,q in ipairs(placed) do
+                                if math.abs(q.x-pos.X)<180 and math.abs(q.y-y)<55 then free=false break end
+                            end
+                        end
+                        if free then
+                            offset=slot
+                            table.insert(placed,{x=pos.X,y=y})
+                            accepted=true
+                            break
+                        end
+                    end
+                    if b.gui.Enabled~=accepted then b.gui.Enabled=accepted end
+                else
+                    b.gui.Enabled=true
+                end
+                if b.slot~=offset then
+                    b.slot=offset
+                    b.gui.SizeOffset=Vector2.new(0,offset*56/52)
+                end
+            end
+        end
+    end
+end
+local function updatePriority()
+    local need=false
+    if shown>1 then
+        for i=1,shown do if pinPool[i].priority then need=true break end end
+    end
+    if need then
+        if not priorityLink then priorityLink=game:GetService("RunService").PreRender:Connect(avoidOverlap) end
+        avoidOverlap()
+    elseif priorityLink then
+        priorityLink:Disconnect() priorityLink=nil
+    end
+end
+listen(screen.Destroying,function()
+    if priorityLink then priorityLink:Disconnect() priorityLink=nil end
+end)
 local function clearPins()
+    updatePriority()
     for i=shown+1,#pinPool do
         local b=pinPool[i].gui
         if b.Enabled then b.Enabled=false b.Adornee=nil end
     end
 end
+-- Solo texto visible de los rótulos de llegada. Las referencias se quedan en esta sesión.
+local visits={}
+local lastBanner,lastCheck,lastPlace=nil,-math.huge,nil
+local function cleanPlace(s)
+    return (tostring(s or ""):gsub("[<>%[%]]",""):gsub("%s+"," "):match("^%s*(.-)%s*$"))
+end
+-- Nombres de referencia: https://blox-fruits.fandom.com/wiki/Category:Locations
+-- El texto mostrado prevalece sobre los alias. 0 identifica nombres compartidos.
+local catalog={
+ [1]={
+    "Pirate Starter|Pirate Starter Island|Isla inicial pirata|Isla de inicio pirata",
+    "Marine Starter|Marine Starter Island|Isla inicial marina|Isla de inicio de la marina",
+    "Middle Town|Pueblo central|Ciudad central|Pueblo medio","Jungle|Jungla|Selva",
+    "Pirate Village|Aldea pirata|Pueblo pirata","Desert|Desierto",
+    "Frozen Village|Aldea congelada|Pueblo congelado","Marine Fortress|Fortaleza marina|Fortaleza de la marina",
+    "Skylands|Islas del cielo|Tierras del cielo","Prison|Prisión","Magma Village|Aldea de magma|Pueblo de magma",
+    "Underwater City|Ciudad submarina","Upper Skylands|Islas del cielo superiores",
+    "Fountain City|Ciudad fuente|Ciudad de la fuente","Jean-Luc Island|Isla Jean-Luc",
+ },
+ [2]={
+    "Kingdom of Rose|Reino de la Rosa|Reino de Rosa","Green Zone|Zona verde",
+    "Graveyard Island|Graveyard|Cementerio|Isla del cementerio","Dark Arena|Arena oscura",
+    "Snow Mountain|Montaña nevada","Hot and Cold|Frío y calor|Caliente y frío",
+    "Cursed Ship|Barco maldito","Ice Castle|Castillo de hielo","Forgotten Island|Isla olvidada",
+    "Remote Island|Isla remota","Cave Island|Isla de la cueva","Indra Island|Isla de Indra",
+    "Café|Cafe","Factory|Fábrica","Swan's Room|Habitación de Swan",
+ },
+ [3]={
+    "Port Town|Ciudad portuaria|Pueblo portuario","Hydra Island|Isla Hydra|Isla Hidra",
+    "Great Tree|Gran árbol|Gran Árbol","Floating Turtle|Tortuga flotante",
+    "Haunted Castle|Castillo embrujado|Castillo encantado","Castle on the Sea|Castillo en el mar|Castillo del mar",
+    "Sea of Treats|Mar de dulces|Mar de golosinas","Tiki Outpost|Puesto Tiki|Puesto de avanzada Tiki",
+    "Submerged Island|Isla sumergida","Kitsune Island|Isla Kitsune","Prehistoric Island|Isla prehistórica",
+    "Mirage Island|Isla espejismo|Isla del espejismo","Frozen Dimension|Dimensión congelada",
+    "Temple of Time|Templo del tiempo","Dragon Dojo|Dojo del dragón","Draco Temple|Templo Draco",
+    "Dojo Vault","Beautiful Pirate Domain","Haunted Shipwreck","Freezing Hydra Island",
+    "Peanut Land|Peanut Island","Ice Cream Land|Ice Cream Island","Cake Land|Cake Island",
+    "Chocolate Land|Chocolate Island","Candy Cane Land|Candy Cane Island",
+ },
+ [0]={
+    "Mansion|Mansión","Colosseum|Coliseo","North Pole|Polo norte","Treasure Island|Isla del tesoro",
+    "Laboratory|Laboratorio","Secret Laboratory|Laboratorio secreto","Bridge|Puente","Whirlpool|Remolino",
+    "Secret Temple|Templo secreto","Friendly Arena","Grand Colosseum","Celestial Domain","Oni Realm",
+    "Heavenly Dimension","Hell Dimension","Pocket Dimension","Dimensional Rift","Sealed Cavern",
+    "Red Hideout","Red Legion Hideout","Rip Family Hideout","Observatory|Observatorio","Ancient Clock",
+    "Campfire","Crypt","Dimensional Shift","King Toad's House","Party Realm","L'Église de Prophétie",
+    "Liberation of Tiki Outpost","Battle of the Gods","Rip Family x Red Legion Arena","Pakistan Dimension",
+    "Starter Island|Isla inicial",
+ }
+}
+local known={}
+for number,group in pairs(catalog) do
+    for _,entry in ipairs(group) do
+        for alias in entry:gmatch("[^|]+") do known[alias:lower()]=number end
+    end
+end
+local titleNames={islandname=true,islandtitle=true,locationname=true,locationtitle=true,areaname=true,areatitle=true}
+
+local function visibleBanner(o)
+    if not o:IsA("TextLabel") or o.TextTransparency>=.95 or o:IsDescendantOf(screen) then return end
+    local v=o
+    local named=false
+    while v and v~=gui do
+        if v:IsA("GuiObject") and not v.Visible then return end
+        if v:IsA("ScreenGui") and not v.Enabled then return end
+        local key=v.Name:lower():gsub("[%s_]","")
+        if key:find("chat",1,true) or key:find("quest",1,true) then return end
+        if titleNames[key] then named=true end
+        v=v.Parent
+    end
+    local title=cleanPlace(o.ContentText)
+    local raw=cleanPlace(o.Text)
+    if title=="" then title=raw end
+    if #title<2 or #title>64 or title:find("[%d:]") then return end
+    local bracket=tostring(o.ContentText or ""):match("^%s*<[^<>]+>%s*$")
+    if title:lower()=="sea" or title:lower()=="mar" or title:lower()=="the sea" or title:lower()=="zona segura" then return end
+    if bracket or named or known[title:lower()] or known[raw:lower()] then return title,known[title:lower()] or known[raw:lower()] end
+end
+local function recordVisit(name,p,n)
+    if not name or name=="" then return end
+    lastPlace=name
+    for i=#visits,1,-1 do
+        local ref=visits[i]
+        if ref.name==name and ref.sea==n and (p.X-ref.x)^2+(p.Z-ref.z)^2<80^2 then return end
+    end
+    if #visits>=128 then table.remove(visits,1) end
+    table.insert(visits,{name=name,sea=n,x=p.X,z=p.Z})
+end
+local function sampleBanner(t)
+    if t-lastCheck<.45 then return end
+    lastCheck=t
+    local root=player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+    local w,h=screen.AbsoluteSize.X,screen.AbsoluteSize.Y
+    local title,number
+    for y=8,math.min(158,math.floor(h*.25)),14 do
+        for _,o in ipairs(gui:GetGuiObjectsAtPosition(math.floor(w*.5),y)) do
+            title,number=visibleBanner(o)
+            if title then break end
+        end
+        if title then break end
+    end
+    if title and title~=lastBanner then
+        if number and number~=0 then inferredSea=number end
+        local n=sea()
+        local place=title
+        if title:lower()=="mansión" or title:lower()=="mansion" then
+            if n==2 then place="Mansión · Reino de la Rosa"
+            elseif n==3 then place="Mansión · Tortuga flotante" end
+        end
+        recordVisit(place,root.Position,n)
+    end
+    lastBanner=title
+end
+local function approximateIsland(p,n)
+    local best,dist,other=nil,math.huge,math.huge
+    for _,ref in ipairs(visits) do
+        if ref.sea==n then
+            local d=math.sqrt((p.X-ref.x)^2+(p.Z-ref.z)^2)
+            if d<dist then
+                if ref.name~=best then other=dist end
+                best,dist=ref.name,d
+            elseif ref.name~=best then other=math.min(other,d) end
+        end
+    end
+    if best and dist<=350 and other-dist>65 then return "≈ "..best end
+end
+-- Lectura limitada a la banda superior, sin recorrer etiquetas o el mapa entero.
+local elapsed=0
+listen(game:GetService("RunService").Heartbeat,function(dt)
+    elapsed=elapsed+dt
+    if elapsed<.6 then return end
+    elapsed=0
+    if not screen.Parent then cleanup() return end
+    sampleBanner(now())
+end)
 local function locate(obj,p)
     local island=field(obj,"Island")
     if island then return tostring(island) end
@@ -420,7 +635,7 @@ local function locate(obj,p)
             end
         end
     end
-    return island or "Sin isla"
+    return island or approximateIsland(p,n) or "Sin isla"
 end
 local filters={"Todas","Naturales","Soltadas","Sin origen"}
 local function scan(isGift)
@@ -448,7 +663,10 @@ local function scan(isGift)
             end
         end
     end
-    table.sort(result,function(a,b) return a.d<b.d end)
+    table.sort(result,function(a,b)
+        if not isGift and (a.kind==2)~=(b.kind==2) then return a.kind==2 end
+        return a.d<b.d
+    end)
     return result,total,root
 end
 
@@ -574,6 +792,7 @@ local function sync(key)
         message("Confirma solo si acaba de ocurrir. Se usará el intervalo configurado.")
     end
 end
+
 local function mapPage(gift,t,details)
     local found,total,root=scan(gift)
     local index=gift and 6 or 2
@@ -592,7 +811,8 @@ local function mapPage(gift,t,details)
         if i>(details and cfg.maxRows or cfg.maxPins) then break end
         local obj,p=r.obj,r.p
         local dist=root and string.format("%.0f studs",r.d) or "Sin distancia"
-        local pos=details and string.format("%s  ·  %.0f, %.0f, %.0f",locate(obj,p),p.X,p.Y,p.Z)
+        local place=(details or not gift) and locate(obj,p)
+        local pos=details and string.format("%s  ·  %.0f, %.0f, %.0f",place,p.X,p.Y,p.Z)
         if gift then
             local atTime=tonumber(field(obj,"ReapareceEn") or field(obj,"RespawnAt"))
             local available=field(obj,"Disponible")
@@ -605,16 +825,16 @@ local function mapPage(gift,t,details)
             local title=tostring(field(obj,"FruitName") or obj.Name):match("^%s*(.-)%s*$")
             if title:lower()=="fruit" then title="Sin identificar" end
             local label=({"","Natural","Soltada","Sin origen"})[r.kind]
-            local color=r.kind==2 and mint or r.kind==3 and gold or sky
-            if details then row(title.." · "..label,pos,dist,color) end
-            if enabled and i<=cfg.maxPins then pin(r.part,title.." · "..dist,color) end
+            local color=r.kind==2 and yellow or r.kind==3 and purple or sky
+            if details then row(title.." · "..label,pos,dist,color) tint(rows[used].title,r.kind==2 and yellow or ink) end
+            if enabled and i<=cfg.maxPins then pin(r.part,title.." · "..dist,color,r.kind==2,place) end
         end
     end
     if not details then return end
     if not root then return "Esperando al personaje para medir distancias." end
     if #found==0 then row(gift and "Sin regalos a la vista" or "Sin coincidencias",gift and "Pulsa Marcar caja y haz clic sobre ella." or "Prueba otro filtro o revisa los datos disponibles.","",dim) end
     if gift then return picking and "Haz clic en la caja visible. Repite para quitar tu marca." or "Posible regalo = coincidencia por nombre. Puede ser decoración." end
-    return #found>cfg.maxRows and "Solo se muestran los 120 puntos más cercanos." or "Solo objetos cargados  ·  Coordenadas X, Y, Z  ·  Hasta "..cfg.maxPins.." puntos"
+    return "Amarillo = natural  ·  ≈ zona cercana  ·  "..(lastPlace and ("Última zona: "..lastPlace) or "Sin llegadas registradas")
 end
 local function eventsPage(t)
     local k=raid()
@@ -685,6 +905,17 @@ local function home(t)
                 sub=s.." · "..phase
             elseif active[key] then sub=s.." · activo" end
             row(names[key],sub,v,colorOf(s))
+        end
+    end
+    if lastPlace then
+        row("Última llegada","Referencia de esta sesión",lastPlace,sky)
+        local listed={}
+        for i=#visits,1,-1 do
+            local r=visits[i]
+            if not listed[r.name] then
+                row(r.name,string.format("Referencia X %.0f   Z %.0f",r.x,r.z),"Mar "..tostring(r.sea or "?"),dim)
+                listed[r.name]=true
+            end
         end
     end
     hero(nextKey and names[nextKey] or "Agenda del servidor",nextKey and "Próximo horario publicado" or "Aún no hay fechas confirmadas",
