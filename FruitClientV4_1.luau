@@ -1,4 +1,4 @@
--- Fruit Atlas 4.1 • LocalScript de StarterPlayerScripts. Sin bibliotecas externas.
+-- Fruit Atlas 4.2 • LocalScript de StarterPlayerScripts. Sin bibliotecas externas.
 local cfg = {radius=500, maxPins=12, normal=0.5, eco=1.5,
     intervals={Fruit=3600,Factory=5400,Pirate=4500}, weekendFruit=2700,
     warnBefore=300, maxRows=120}
@@ -50,7 +50,7 @@ end
 local function valid(n)
     return type(n)=="number" and n>=1000000000 and n<100000000000
 end
-local seaOverride,filter,eco,alerts,pins=0,1,false,true,true
+local seaOverride,filter,eco,alerts=0,1,false,true
 local page,open=0,false
 local function sea()
     if seaOverride>0 then return seaOverride end
@@ -226,59 +226,85 @@ local function put(o,s) if o.Text~=s then o.Text=s end end
 local function tint(o,c) if o.TextColor3~=c then o.TextColor3=c end end
 local function right(o) o.TextXAlignment=Enum.TextXAlignment.Right return o end
 local function outline(o) new("UIStroke",o,{Color=hex("37415E"),Thickness=1,ApplyStrokeMode=Enum.ApplyStrokeMode.Border}) end
-local launch=button(screen,0,0,146,36,"  Atlas   /   Menú",bg)
-launch.AnchorPoint=Vector2.new(.5,0)
-launch.Position=UDim2.new(.5,0,0,7)
-outline(launch)
-frame(launch,12,14,8,8,mint,4)
-local window=frame(screen,0,0,600,462,bg,18)
-window.AnchorPoint=Vector2.new(.5,.5)
-window.Position=at(.5,.5)
+-- Barra de acceso directo. Los dos botones + solo controlan las listas.
+local layers={[2]=false,[6]=false}
+local tabNames={"Inicio","Frutas","Luna","Eventos","Tienda","Regalos"}
+local tabs,more={},{}
+local bar=frame(screen,0,0,594,40,bg,12)
+bar.AnchorPoint=Vector2.new(.5,0)
+bar.Position=UDim2.new(.5,0,0,6)
+outline(bar)
+local barScale=new("UIScale",bar)
+local cursor=5
+for i,name in ipairs(tabNames) do
+    local wide=layers[i]~=nil
+    local width=wide and 92 or 76
+    tabs[i]=button(bar,cursor,5,width,30,name,card)
+    tabs[i].TextSize=13
+    cursor=cursor+width+4
+    if wide then
+        more[i]=button(bar,cursor-2,5,30,30,"+",raised)
+        more[i].TextSize=18
+        cursor=cursor+32
+    end
+end
+bar.Size=px(cursor+1,40)
+local window=frame(screen,0,0,382,264,bg,14)
 window.Visible=false
 outline(window)
 local scale=new("UIScale",window)
+local lunarBadge
 local function resize()
     local size=screen.AbsoluteSize
-    scale.Scale=math.min(1.10,math.max(.1,(size.X-16)/600),math.max(.1,(size.Y-20)/462))
+    local narrow=size.X<525
+    local width=narrow and 294 or cursor+1
+    local height=narrow and 74 or 40
+    bar.Size=px(width,height)
+    local x,y=5,5
+    for i,b in ipairs(tabs) do
+        if narrow and i==4 then x,y=5,39 end
+        b.Position=px(x,y)
+        x=x+(more[i] and 96 or 80)
+        if more[i] then more[i].Position=px(x-2,y) x=x+32 end
+    end
+    local factor=math.max(.1,math.min(1,(size.X-12)/width))
+    barScale.Scale=factor
+    local top=math.ceil(height*factor)+14
+    if lunarBadge then lunarBadge.Position=UDim2.new(.5,0,0,top) end
+    window.Position=px(10,top)
+    scale.Scale=math.max(.1,math.min(1,(size.X-20)/382,(size.Y-top-8)/264))
 end
 listen(screen:GetPropertyChangedSignal("AbsoluteSize"),resize) resize()
-local logo=frame(window,18,15,36,36,hex("34305C"),12)
-frame(logo,9,13,18,16,purple,8)
-frame(logo,18,7,10,5,mint,3).Rotation=-28
-text(window,64,13,190,23,"Fruit Atlas",20,ink,bold)
-text(window,65,36,180,15,"NOTIFICADOR    /    4.1",11,dim,bold)
-local seaBtn=button(window,264,16,122,34,"Mar · Auto")
-local ecoBtn=button(window,394,16,104,34,"Normal")
-local close=button(window,542,16,38,34,"×")
-close.TextSize=22
-local tabNames={"Inicio","Frutas","Luna","Eventos","Tienda","Regalos"}
-local tabs={}
-for i,s in ipairs(tabNames) do tabs[i]=button(window,18+(i-1)*95,65,89,34,s,card) end
-local heading=text(window,20,110,300,30,"",19,ink,bold)
-local actionA=button(window,316,110,130,30,"")
-local actionB=button(window,452,110,130,30,"")
-actionA.TextSize=13 actionB.TextSize=13
-local block=frame(window,18,150,564,82,card,13)
-local rail=frame(block,0,14,4,54,mint,2)
-local headline=text(block,16,10,295,28,"",18,ink,bold)
-local detail=text(block,16,41,310,29,"",13,dim)
-local timer=right(text(block,332,8,215,36,"",24,mint,bold))
-local origin=right(text(block,324,46,223,22,"",13,dim))
-local list=new("ScrollingFrame",window,{Position=px(18,242),Size=px(564,170),BackgroundTransparency=1,
+local heading=text(window,12,8,103,26,"",16,ink,bold)
+local seaBtn=button(window,116,8,116,26,"Mar · Auto")
+local ecoBtn=button(window,237,8,94,26,"Normal")
+local close=button(window,338,8,34,26,"×")
+close.TextSize=20
+seaBtn.TextSize=12 ecoBtn.TextSize=12
+local actionA=button(window,10,202,178,26,"")
+local actionB=button(window,194,202,178,26,"")
+actionA.TextSize=12 actionB.TextSize=12
+local block=frame(window,10,41,362,55,card,9)
+local rail=frame(block,0,9,3,37,mint,2)
+local headline=text(block,10,3,208,25,"",14,ink,bold)
+local detail=text(block,10,28,208,22,"",12,dim)
+local timer=right(text(block,220,3,132,25,"",16,mint,bold))
+local origin=right(text(block,218,28,134,22,"",12,dim))
+local list=new("ScrollingFrame",window,{Position=px(10,102),Size=px(362,94),BackgroundTransparency=1,
     BorderSizePixel=0,CanvasSize=px(0,0),ScrollBarThickness=4,ScrollBarImageColor3=purple,
     ScrollingDirection=Enum.ScrollingDirection.Y})
-frame(window,18,421,564,1,raised,0)
-local footer=text(window,20,427,555,27,"",13,dim)
+local footer=text(window,12,230,358,32,"",11,dim)
+footer.TextWrapped=true
 local rows,used={},0
 local function row(title,sub,value,color)
     if used>=cfg.maxRows then return end
     used=used+1
     local r=rows[used]
     if not r then
-        local box=frame(list,0,(used-1)*58,555,53,card,10)
-        r={box=box,title=text(box,13,4,342,23,"",15,ink,bold),
-            sub=text(box,13,27,390,21,"",13,dim),
-            value=right(text(box,354,6,187,26,"",14,mint,bold))}
+        local box=frame(list,0,(used-1)*48,355,44,card,8)
+        r={box=box,title=text(box,9,1,213,22,"",13,ink,bold),
+            sub=text(box,9,22,337,19,"",12,dim),
+            value=right(text(box,222,1,124,22,"",12,mint,bold))}
         rows[used]=r
     end
     r.box.Visible=true
@@ -298,15 +324,15 @@ local function actions(a,b)
 end
 local pinPool,shown={},0
 local function pin(part,title,color)
-    if not pins or shown>=cfg.maxPins then return end
+    if shown>=cfg.maxPins*2 then return end
     shown=shown+1
     local b=pinPool[shown]
     if not b then
-        local guiPin=new("BillboardGui",screen,{Size=px(190,49),StudsOffsetWorldSpace=Vector3.new(0,3.5,0),
+        local guiPin=new("BillboardGui",screen,{Size=px(172,39),StudsOffsetWorldSpace=Vector3.new(0,3.5,0),
             AlwaysOnTop=true,Enabled=false})
-        local dot=frame(guiPin,89,1,12,12,color,6)
-        local tag=frame(guiPin,1,18,188,28,bg,9)
-        local label=text(tag,4,0,180,28,"",13,ink,bold)
+        local dot=frame(guiPin,81,1,10,10,color,5)
+        local tag=frame(guiPin,1,14,170,24,bg,8)
+        local label=text(tag,4,0,162,24,"",12,ink,bold)
         label.TextXAlignment=Enum.TextXAlignment.Center
         b={gui=guiPin,dot=dot,label=label}
         pinPool[shown]=b
@@ -369,11 +395,11 @@ end
 local phases={"Nueva","Creciente","Cuarto creciente","Gibosa creciente","Llena","Gibosa menguante","Cuarto menguante","Menguante"}
 local sampleT,sampleH,speed,lastGood,stalled
 local pinned=false
-local lunarBadge=button(screen,0,0,298,32,"",bg)
+lunarBadge=button(screen,0,0,298,32,"",bg)
 lunarBadge.AnchorPoint=Vector2.new(.5,0)
 lunarBadge.Position=UDim2.new(.5,0,0,49)
 lunarBadge.Visible=false
-outline(lunarBadge)
+outline(lunarBadge) resize()
 local savedMoon,manualNights,manualDue=nil,0,nil
 local function measure(t)
     local hour=Light.ClockTime
@@ -388,6 +414,7 @@ local function measure(t)
         sampleT,sampleH=t,hour
     end
 end
+
 local function lunar(t)
     measure(t)
     local hour=Light.ClockTime
@@ -482,38 +509,42 @@ local function sync(key)
         message("Confirma solo si acaba de ocurrir. Se usará el intervalo configurado.")
     end
 end
-local function mapPage(gift,t)
+local function mapPage(gift,t,details)
     local found,total,root=scan(gift)
-    local toggle=pins and "Puntos · Sí" or "Puntos · No"
-    if gift then
+    local index=gift and 6 or 2
+    local enabled=layers[index]
+    local toggle=enabled and "Puntos · Sí" or "Puntos · No"
+    put(tabs[index],tabNames[index]..(enabled and (" · "..#found) or ""))
+    if details and gift then
         actions(toggle,nil)
         hero("Regalos cercanos","Radio horizontal · "..cfg.radius.." studs",tostring(total),"Puntos cargados",purple)
-    else
+    elseif details then
         actions(filters[filter],toggle)
         local value,source=clock("Fruit",t)
         hero(#found.." de "..total.." frutas","Próxima aparición natural",value,source,colorOf(source))
     end
     for i,r in ipairs(found) do
-        if i>cfg.maxRows then break end
+        if i>(details and cfg.maxRows or cfg.maxPins) then break end
         local obj,p=r.obj,r.p
         local dist=root and string.format("%.0f studs",r.d) or "Sin distancia"
-        local pos=string.format("%s  ·  %.0f, %.0f, %.0f",locate(obj,p),p.X,p.Y,p.Z)
+        local pos=details and string.format("%s  ·  %.0f, %.0f, %.0f",locate(obj,p),p.X,p.Y,p.Z)
         if gift then
             local atTime=tonumber(field(obj,"ReapareceEn"))
             local available=field(obj,"Disponible")
             local state=available==true and "Disponible" or available==false and "No disponible" or "Sin confirmar"
             if available~=true and valid(atTime) and atTime>t then state="Vuelve en "..duration(atTime-t) end
-            row("Regalo · "..state,pos,dist,purple)
-            pin(r.part,state.." · "..dist,purple)
+            if details then row("Regalo · "..state,pos,dist,purple) end
+            if enabled and i<=cfg.maxPins then pin(r.part,state.." · "..dist,purple) end
         else
             local title=tostring(field(obj,"FruitName") or obj.Name):match("^%s*(.-)%s*$")
             if title:lower()=="fruit" then title="Sin identificar" end
             local label=({"","Natural","Soltada","Sin origen"})[r.kind]
             local color=r.kind==2 and mint or r.kind==3 and gold or sky
-            row(title.." · "..label,pos,dist,color)
-            pin(r.part,title.." · "..dist,color)
+            if details then row(title.." · "..label,pos,dist,color) end
+            if enabled and i<=cfg.maxPins then pin(r.part,title.." · "..dist,color) end
         end
     end
+    if not details then return end
     if not root then return "Esperando al personaje para medir distancias." end
     if #found==0 then row(gift and "Sin regalos a la vista" or "Sin coincidencias",gift and "Se necesita la etiqueta Regalo." or "Prueba otro filtro o revisa los datos disponibles.","",dim) end
     return #found>cfg.maxRows and "Solo se muestran los 120 puntos más cercanos." or "Solo objetos cargados  ·  Coordenadas X, Y, Z  ·  Hasta "..cfg.maxPins.." puntos"
@@ -593,19 +624,46 @@ local function home(t)
     return "Servidor = fecha publicada  ·  Estimado = ciclo calculado  ·  Manual = tu referencia"
 end
 
-local screens={home,function(t) return mapPage(false,t) end,moonPage,eventsPage,shopPage,function(t) return mapPage(true,t) end}
+local screens={home,function(t) return mapPage(false,t,true) end,moonPage,eventsPage,shopPage,function(t) return mapPage(true,t,true) end}
 local lastWarn={}
 local function paint()
     local t=now()
+    shown,used=0,0
+    for i,b in ipairs(tabs) do
+        local isLayer=layers[i]~=nil
+        local lit=layers[i] or (not isLayer and page==i)
+        b.BackgroundColor3=lit and (i==2 and mint or purple) or card
+        b.TextColor3=lit and bg or dim
+        if isLayer then
+            put(more[i],page==i and "−" or "+")
+            more[i].BackgroundColor3=page==i and hex("52448B") or raised
+            if not layers[i] then put(b,tabNames[i]) end
+        end
+    end
+    if layers[2] and page~=2 then mapPage(false,t,false) end
+    if layers[6] and page~=6 then mapPage(true,t,false) end
+    lunarBadge.Visible=pinned and not open
+    if lunarBadge.Visible then
+        local value,src=lunar(t)
+        put(lunarBadge,"Luna llena · "..value.." · "..src)
+        tint(lunarBadge,colorOf(src))
+    end
+    if not open then clearPins() return end
     measure(t)
-    used,shown=0,0
     put(heading,page==1 and "Resumen" or tabNames[page])
     put(ecoBtn,eco and "Ahorro" or "Normal")
     put(seaBtn,(seaOverride==0 and "Auto · " or "").."Mar "..tostring(sea() or "?"))
     local hint=screens[page](t)
     clearPins()
+    local controls=actionA.Visible or actionB.Visible
+    list.Size=px(362,controls and 94 or 124)
+    if actionA.Visible then actionA.Size=px(actionB.Visible and 178 or 362,26) end
+    if actionB.Visible then
+        actionB.Position=px(actionA.Visible and 194 or 10,202)
+        actionB.Size=px(actionA.Visible and 178 or 362,26)
+    end
     for i=used+1,#rows do rows[i].box.Visible=false end
-    local height=math.max(0,used*58-5)
+    local height=math.max(0,used*48-4)
     if list.CanvasSize.Y.Offset~=height then list.CanvasSize=px(0,height) end
     local k=raid()
     if k and alerts and (page==1 or page==4) then
@@ -618,98 +676,70 @@ local function paint()
     put(footer,noticeUntil>t and notice or hint)
     tint(footer,noticeUntil>t and mint or dim)
 end
+local running=false
+local function activeUI() return alive and (open or pinned or layers[2] or layers[6]) end
 local function refresh()
-    if not open or not alive then return end
+    if not alive then return end
     local ok,err=pcall(paint)
     if not ok then
         put(footer,"No se pudo actualizar esta vista. Consulta la consola.")
         warn("Fruit Atlas: "..tostring(err))
     end
 end
-local runId=0
+local function update()
+    refresh()
+    if running or not activeUI() then return end
+    running=true
+    task.spawn(function()
+        while activeUI() do
+            local maps=layers[2] or layers[6] or page==2 or page==6
+            task.wait(eco and cfg.eco or (maps and cfg.normal or 1))
+            if not screen.Parent then cleanup() break end
+            if activeUI() then refresh() end
+        end
+        running=false
+    end)
+end
 local function choose(n)
-    page=n
+    page=page==n and 0 or n
+    open=page~=0
+    window.Visible=open
     pending,noticeUntil=nil,0
     list.CanvasPosition=Vector2.new(0,0)
-    for i,b in ipairs(tabs) do
-        b.BackgroundColor3=i==page and purple or card
-        b.TextColor3=i==page and bg or dim
-    end
-    refresh()
+    update()
 end
-local function toggle(on)
-    open=on
-    runId=runId+1
-    local id=runId
-    window.Visible=on
-    launch.Visible=not on
-    if pinned and not on then
-        local value,src=lunar(now())
-        put(lunarBadge,"Luna llena · "..value.." · "..src)
-        tint(lunarBadge,colorOf(src))
-    end
-    lunarBadge.Visible=pinned and not on
-    if not on then
-        shown=0 clearPins()
-        -- Se conserva la última referencia, sin sondeo mientras el reloj no esté fijado.
-        return
-    end
-    choose(1)
-    task.spawn(function()
-        while alive and open and runId==id do
-            local maps=page==2 or page==6
-            task.wait(eco and cfg.eco or (maps and cfg.normal or 1))
-            if not screen.Parent then cleanup() return end
-            if alive and open and runId==id then refresh() end
-        end
-    end)
+local function switchLayer(i)
+    layers[i]=not layers[i]
+    update()
 end
-local generation=0
-local function showWatch()
-    generation=generation+1
-    local id=generation
-    lunarBadge.Visible=pinned and not open
-    if not pinned then return end
-    task.spawn(function()
-        while alive and pinned and id==generation and screen.Parent do
-            if not open then
-                local value,src=lunar(now())
-                put(lunarBadge,"Luna llena · "..value.." · "..src)
-                tint(lunarBadge,colorOf(src))
-            end
-            task.wait(1)
-        end
-    end)
-end
-listen(lunarBadge.Activated,function() toggle(true) choose(3) end)
-listen(launch.Activated,function() toggle(true) end)
-listen(close.Activated,function() toggle(false) end)
+listen(lunarBadge.Activated,function() choose(3) end)
+listen(close.Activated,function() choose(0) end)
 for i,b in ipairs(tabs) do
-    listen(b.Activated,function()
-        if page==i and i==1 then toggle(false)
-        else choose(page==i and 1 or i) end
-    end)
+    if layers[i]~=nil then
+        listen(b.Activated,function() switchLayer(i) end)
+        listen(more[i].Activated,function() choose(i) end)
+    else
+        listen(b.Activated,function() choose(i) end)
+    end
 end
-listen(ecoBtn.Activated,function() eco=not eco refresh() end)
+listen(ecoBtn.Activated,function() eco=not eco update() end)
 listen(seaBtn.Activated,function()
     seaOverride=(seaOverride+1)%4
     pending=nil
-    refresh()
+    update()
 end)
 listen(actionA.Activated,function()
     if page==1 then sync("Fruit")
     elseif page==2 then filter=filter%#filters+1 list.CanvasPosition=Vector2.new(0,0)
-    elseif page==3 then pinned=not pinned showWatch()
+    elseif page==3 then pinned=not pinned
     elseif page==4 then sync(raid())
-    elseif page==6 then pins=not pins end
-    refresh()
+    elseif page==6 then layers[6]=not layers[6] end
+    update()
 end)
 listen(actionB.Activated,function()
     if page==3 then setNight()
-    elseif page==2 then pins=not pins
+    elseif page==2 then layers[2]=not layers[2]
     else alerts=not alerts if not alerts then noticeUntil=0 end end
-    refresh()
+    update()
 end)
-
-
-
+update()
