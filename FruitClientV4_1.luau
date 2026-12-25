@@ -1,4 +1,4 @@
--- Fruit Atlas 4.2 • LocalScript de StarterPlayerScripts. Sin bibliotecas externas.
+-- Fruit Atlas 4.3 • LocalScript de StarterPlayerScripts. Sin bibliotecas externas.
 local cfg = {radius=500, maxPins=12, normal=0.5, eco=1.5,
     intervals={Fruit=3600,Factory=5400,Pirate=4500}, weekendFruit=2700,
     warnBefore=300, maxRows=120}
@@ -154,10 +154,70 @@ for _,obj in ipairs(workspace:GetChildren()) do classify(obj,true) end
 listen(Tags:GetInstanceAddedSignal("AtlasFruit"),function(o) classify(o,false) end)
 listen(Tags:GetInstanceRemovedSignal("AtlasFruit"),function(o) classify(o,true) end)
 for _,obj in ipairs(Tags:GetTagged("AtlasFruit")) do classify(obj,true) end
-listen(Tags:GetInstanceAddedSignal("Regalo"),function(o) gifts[o]=true end)
-listen(Tags:GetInstanceRemovedSignal("Regalo"),function(o) gifts[o]=nil end)
-for _,obj in ipairs(Tags:GetTagged("Regalo")) do gifts[obj]=true end
-
+-- Regalos publicados por el proyecto y candidatos locales por nombre.
+local giftTags={"Regalo","Gift","Present","ChristmasPresent","ChristmasGift"}
+local labels={gift=true,present=true,regalo=true,giftbox=true,presentbox=true,
+    christmasgift=true,christmaspresent=true,christmasgiftbox=true,christmaspresentbox=true,
+    xmasgift=true,xmaspresent=true,holidaygift=true,holidaypresent=true,
+    bluegift=true,bluepresent=true,regalonavideno=true}
+local candidates,marks={},{}
+local lastQuery=-math.huge
+local picking=false
+local function tagChange(obj)
+    gifts[obj]=nil
+    for _,tag in ipairs(giftTags) do
+        if Tags:HasTag(obj,tag) then gifts[obj]=true break end
+    end
+end
+for _,tag in ipairs(giftTags) do
+    listen(Tags:GetInstanceAddedSignal(tag),tagChange)
+    listen(Tags:GetInstanceRemovedSignal(tag),tagChange)
+    for _,obj in ipairs(Tags:GetTagged(tag)) do gifts[obj]=true end
+end
+local function giftRoot(part)
+    local best=nil
+    local obj=part
+    for _=1,7 do
+        if not obj or obj==workspace then break end
+        if obj==player.Character or obj:IsA("Tool") then return nil end
+        if obj:IsA("Model") and Players:GetPlayerFromCharacter(obj) then return nil end
+        if gifts[obj] then return obj end
+        if obj:IsA("Model") or obj:IsA("BasePart") then
+            local key=obj.Name:lower():gsub("[%s_%-%.]",""):gsub("%d+$","")
+            if not best and labels[key] then best=obj end
+        end
+        obj=obj.Parent
+    end
+    return best
+end
+local function nearby(root,t)
+    if not root then return {} end
+    if t-lastQuery>=(eco and 6 or 3) then
+        lastQuery=t
+        candidates={}
+        local span=cfg.radius*2
+        local parts=workspace:GetPartBoundsInBox(CFrame.new(root.Position),Vector3.new(span,span,span))
+        for _,part in ipairs(parts) do
+            if part.Transparency<1 then
+                local obj=giftRoot(part)
+                if obj and not gifts[obj] and not candidates[obj] then candidates[obj]=part end
+            end
+        end
+    end
+    local found={}
+    for obj,part in pairs(candidates) do
+        if part:IsDescendantOf(workspace) and part.Transparency<1 then found[obj]=part end
+    end
+    for obj,part in pairs(marks) do
+        if part:IsDescendantOf(workspace) then found[obj]=part else marks[obj]=nil end
+    end
+    for obj in pairs(gifts) do
+        local part=obj:IsA("BasePart") and obj or obj:FindFirstChildWhichIsA("BasePart",true)
+        if not part and obj:IsA("Attachment") and obj.Parent and obj.Parent:IsA("BasePart") then part=obj.Parent end
+        if part then found[obj]=part end
+    end
+    return found
+end
 local function eventKey(name)
     local key=name:lower():gsub("[%s_%-]","")
     if key=="factory" or key=="factoryraid" or key=="fabrica" or key=="fábrica" then return "Factory" end
@@ -315,7 +375,7 @@ local function hero(a,b,c,d,color)
     tint(timer,color or mint) rail.BackgroundColor3=color or mint
 end
 local function colorOf(source)
-    return source=="Servidor" and mint or (source=="Manual" or source=="Estimado") and gold or dim
+    return source=="Servidor" and mint or (source=="Manual" or source=="Estimado" or source=="Preliminar") and gold or dim
 end
 local function actions(a,b)
     actionA.Visible=a~=nil actionB.Visible=b~=nil
@@ -366,10 +426,10 @@ local filters={"Todas","Naturales","Soltadas","Sin origen"}
 local function scan(isGift)
     local root=player.Character and player.Character:FindFirstChild("HumanoidRootPart")
     local result,total={},0
-    local source=isGift and gifts or fruits
+    local source=isGift and nearby(root,now()) or fruits
     for obj in pairs(source) do
         if obj:IsDescendantOf(workspace) and (isGift or tracked(obj)) then
-            local part=obj:IsA("BasePart") and obj or obj:FindFirstChildWhichIsA("BasePart",true)
+            local part=isGift and source[obj] or (obj:IsA("BasePart") and obj or obj:FindFirstChildWhichIsA("BasePart",true))
             if part then
                 local p=part.Position
                 local d=math.huge
@@ -393,28 +453,33 @@ local function scan(isGift)
 end
 
 local phases={"Nueva","Creciente","Cuarto creciente","Gibosa creciente","Llena","Gibosa menguante","Cuarto menguante","Menguante"}
-local sampleT,sampleH,speed,lastGood,stalled
+local sampleT,sampleH,speed,lastGood,stalled,preliminary
 local pinned=false
 lunarBadge=button(screen,0,0,298,32,"",bg)
 lunarBadge.AnchorPoint=Vector2.new(.5,0)
-lunarBadge.Position=UDim2.new(.5,0,0,49)
 lunarBadge.Visible=false
 outline(lunarBadge) resize()
 local savedMoon,manualNights,manualDue=nil,0,nil
+
 local function measure(t)
     local hour=Light.ClockTime
-    if not sampleT or t-sampleT>45 then sampleT,sampleH=t,hour end
-    if t-sampleT>=12 then
-        local v=((hour-sampleH)%24)/(t-sampleT)
+    if not sampleT or t-sampleT>45 then
+        sampleT,sampleH,stalled=t,hour,false
+    end
+    local dt=t-sampleT
+    if dt<3 then return end
+    local v=((hour-sampleH)%24)/dt
+    if dt>=12 then
         if v>0 and v<.2 then
-            speed,lastGood,stalled=v,t,false
+            speed,lastGood,stalled,preliminary=v,t,false,false
         else
-            speed,savedMoon,stalled=nil,nil,true
+            speed,savedMoon,stalled,preliminary=nil,nil,true,false
         end
         sampleT,sampleH=t,hour
+    elseif (not lastGood or t-lastGood>45 or not speed) and v>0 and v<.2 then
+        speed,lastGood,stalled,preliminary=v,t,false,true
     end
 end
-
 local function lunar(t)
     measure(t)
     local hour=Light.ClockTime
@@ -444,9 +509,9 @@ local function lunar(t)
             end
         end
         if savedMoon and savedMoon.phase==phase and savedMoon.at>t then
-            time,src=duration(savedMoon.at-t),"Estimado"
+            time,src=duration(savedMoon.at-t),preliminary and "Preliminar" or "Estimado"
         else
-            local wait=math.ceil(12-(t-sampleT))
+            local wait=math.ceil(((t-sampleT)<3 and 3 or 12)-(t-sampleT))
             time,src=stalled and "Sin avance" or ("Midiendo "..wait.." s"),"Reloj del juego"
         end
     elseif manualDue and manualDue>t then
@@ -516,7 +581,7 @@ local function mapPage(gift,t,details)
     local toggle=enabled and "Puntos · Sí" or "Puntos · No"
     put(tabs[index],tabNames[index]..(enabled and (" · "..#found) or ""))
     if details and gift then
-        actions(toggle,nil)
+        actions(toggle,picking and "Cancelar" or "Marcar caja")
         hero("Regalos cercanos","Radio horizontal · "..cfg.radius.." studs",tostring(total),"Puntos cargados",purple)
     elseif details then
         actions(filters[filter],toggle)
@@ -529,9 +594,10 @@ local function mapPage(gift,t,details)
         local dist=root and string.format("%.0f studs",r.d) or "Sin distancia"
         local pos=details and string.format("%s  ·  %.0f, %.0f, %.0f",locate(obj,p),p.X,p.Y,p.Z)
         if gift then
-            local atTime=tonumber(field(obj,"ReapareceEn"))
+            local atTime=tonumber(field(obj,"ReapareceEn") or field(obj,"RespawnAt"))
             local available=field(obj,"Disponible")
-            local state=available==true and "Disponible" or available==false and "No disponible" or "Sin confirmar"
+            if available==nil then available=field(obj,"Available") end
+            local state=available==true and "Disponible" or available==false and "No disponible" or (gifts[obj] and "Regalo" or marks[obj] and "Manual" or "Posible regalo")
             if available~=true and valid(atTime) and atTime>t then state="Vuelve en "..duration(atTime-t) end
             if details then row("Regalo · "..state,pos,dist,purple) end
             if enabled and i<=cfg.maxPins then pin(r.part,state.." · "..dist,purple) end
@@ -546,7 +612,8 @@ local function mapPage(gift,t,details)
     end
     if not details then return end
     if not root then return "Esperando al personaje para medir distancias." end
-    if #found==0 then row(gift and "Sin regalos a la vista" or "Sin coincidencias",gift and "Se necesita la etiqueta Regalo." or "Prueba otro filtro o revisa los datos disponibles.","",dim) end
+    if #found==0 then row(gift and "Sin regalos a la vista" or "Sin coincidencias",gift and "Pulsa Marcar caja y haz clic sobre ella." or "Prueba otro filtro o revisa los datos disponibles.","",dim) end
+    if gift then return picking and "Haz clic en la caja visible. Repite para quitar tu marca." or "Posible regalo = coincidencia por nombre. Puede ser decoración." end
     return #found>cfg.maxRows and "Solo se muestran los 120 puntos más cercanos." or "Solo objetos cargados  ·  Coordenadas X, Y, Z  ·  Hasta "..cfg.maxPins.." puntos"
 end
 local function eventsPage(t)
@@ -583,6 +650,7 @@ local function moonPage(t)
     row("Hora del juego","Reloj de iluminación",hour,sky)
     row("Duración de un día","Medición local del ciclo completo",speed and ("≈ "..duration(24/speed)) or "Midiendo…",gold)
     if allowManual then return "Solo si conoces la fase, indica la noche. 1 = próximo anochecer." end
+    if s=="Preliminar" then return "Lectura rápida. La estimación se ajusta tras 12 s si el reloj avanza." end
     if s=="Servidor" then return "Hora del servidor · tiempo restante en horas, minutos y segundos." end
     return "Estimación · una fase por noche y velocidad constante. No es una fecha oficial."
 end
@@ -701,6 +769,7 @@ local function update()
     end)
 end
 local function choose(n)
+    picking=false
     page=page==n and 0 or n
     open=page~=0
     window.Visible=open
@@ -709,6 +778,7 @@ local function choose(n)
     update()
 end
 local function switchLayer(i)
+    if i==6 then lastQuery=-math.huge end
     layers[i]=not layers[i]
     update()
 end
@@ -737,9 +807,39 @@ listen(actionA.Activated,function()
     update()
 end)
 listen(actionB.Activated,function()
-    if page==3 then setNight()
+    if page==6 then picking=not picking noticeUntil=0
+    elseif page==3 then setNight()
     elseif page==2 then layers[2]=not layers[2]
     else alerts=not alerts if not alerts then noticeUntil=0 end end
     update()
 end)
 update()
+
+
+
+-- Selección explícita de una pieza visible. No se envía al servidor.
+local input=game:GetService("UserInputService")
+listen(input.InputBegan,function(key,processed)
+    if not picking or processed or page~=6 then return end
+    if key.UserInputType~=Enum.UserInputType.MouseButton1 then return end
+    local part=player:GetMouse().Target
+    if not part or not part:IsA("BasePart") or part:IsA("Terrain") then
+        message("No se detectó una pieza. Apunta al cuerpo de la caja.")
+        return
+    end
+    local root=player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+    if not root or part:IsDescendantOf(player.Character) then return end
+    local offset=part.Position-root.Position
+    if offset.X^2+offset.Z^2>cfg.radius^2 then message("La caja está fuera del radio.") return end
+    local obj=giftRoot(part) or part
+    if marks[obj] then
+        marks[obj]=nil
+        message("Marca manual retirada.")
+    else
+        if not gifts[obj] then marks[obj]=part end
+        message(gifts[obj] and "Este objeto ya tiene etiqueta." or "Marca manual. Disponibilidad sin confirmar.")
+        layers[6]=true
+    end
+    picking=false
+    update()
+end)
