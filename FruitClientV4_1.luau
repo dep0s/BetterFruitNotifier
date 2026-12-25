@@ -1,4 +1,4 @@
--- Fruit Atlas 4.5 • Menú lateral, tienda y valores de Blox Fruits Values.
+-- Fruit Atlas 4.7 • Valores, calculadora de ofertas y memoria de eventos por partida.
 -- En Studio usa un LocalScript en StarterPlayerScripts y una copia como Script
 -- en ServerScriptService con HTTP habilitado para compartir la consulta web.
 local cfg = {radius=1500, maxPins=12, normal=0.5, eco=1.5,
@@ -60,7 +60,14 @@ function market.read(get)
 end
 -- Valores físicos de intercambio, independientes del inventario y del precio en Beli.
 local prices={key="AtlasFruitValues45",data={},total=0,retryAt=0,busy=false,alpha=false}
-function prices.read(get)
+prices.slug="fruits"
+prices.neighbors={"diamond","ice","rocket"}
+prices.catalogs={prices,
+    {key="AtlasPasses47",slug="gamepasses",data={},total=0,retryAt=0,neighbors={}},
+    {key="AtlasSkins47",slug="skins",data={},total=0,retryAt=0,
+        neighbors={"vibes-frame-break","parrot-eagle","azura-bomb","frustration-pain","glacier-eagle"}}}
+function prices.read(get,book)
+    book=book or prices
     local result,seen={},{}
     local expected=0
     local function add(name,amount)
@@ -68,7 +75,7 @@ function prices.read(get)
         local num,unit=amount:match("^(%d+%.?%d*)([KMB]?)$")
         if not num or #amount>14 then return end
         seen[name]=true
-        table.insert(result,{name=name,value=amount,weight=tonumber(num)*(({K=1e3,M=1e6,B=1e9})[unit] or 1)})
+        table.insert(result,{name=name,value=amount,weight=math.round(tonumber(num)*(({K=1e3,M=1e6,B=1e9})[unit] or 1))})
     end
     local function fetch(path)
         local ok,body=pcall(get,"https://bloxfruitsvalues.com/"..path)
@@ -89,11 +96,21 @@ function prices.read(get)
             pos=nextCard or #html
         end
     end
-    readCards(fetch("value-list/fruits"))
-    if expected>#result then readCards(fetch("value-list/fruits?page=2")) end
+    local path="value-list/"..book.slug
+    readCards(fetch(path))
+    -- Mostrar la primera página mientras llegan las fichas restantes.
+    if #book.data==0 and #result>0 and expected>#result then
+        book.data,book.total,book.dirty=table.clone(result),expected,true
+    end
+    for i=2,math.min(5,math.ceil(expected/24)) do
+        if expected<=#result then break end
+        local before=#result
+        readCards(fetch(path.."?page="..i))
+        if before==#result then break end
+    end
     -- La lista paginada a veces se entrega vacía. Las fichas públicas incluyen
     -- los valores de las frutas vecinas. Solo se consultan las que hagan falta.
-    for _,key in ipairs({"diamond","ice","rocket"}) do
+    for _,key in ipairs(book.neighbors) do
         if expected>0 and #result>=expected then break end
         local html=fetch("items/"..key)
         local pos=1
@@ -110,13 +127,21 @@ function prices.read(get)
             pos=stop+4
         end
     end
+    -- Estas fichas pueden carecer de cotización. Un valor publicado tiene prioridad.
+    if book.slug=="skins" and #result>0 and expected>#result then
+        for _,name in ipairs({"Eclipse Dragon","Dragon Token","Permanent Dragon Token"}) do
+            if not seen[name] and #result<expected then
+                table.insert(result,{name=name,value="Sin precio",weight=-1})
+            end
+        end
+    end
     local t=workspace:GetServerTimeNow()
     if #result>0 then
-        prices.data,prices.total,prices.fetched=result,expected,t
-        prices.dirty=true
+        book.data,book.total,book.fetched=result,expected,t
+        book.dirty=true
     end
-    prices.retryAt=t+((expected>0 and #result>=expected) and 7200 or 600)
-    prices.busy=false
+    book.retryAt=t+((expected>0 and #result>=expected) and 7200 or 600)
+    book.busy=false
 end
 if not Players.LocalPlayer and game:GetService("RunService"):IsServer() then
     local http=game:GetService("HttpService")
@@ -124,16 +149,18 @@ if not Players.LocalPlayer and game:GetService("RunService"):IsServer() then
     local feed=Instance.new("StringValue")
     feed.Name=market.key
     feed.Parent=RS
-    task.spawn(function()
+    for _,book in ipairs(prices.catalogs) do
+      task.spawn(function()
         local values=Instance.new("StringValue")
-        values.Name=prices.key
+        values.Name=book.key
         values.Parent=RS
         while values.Parent==RS do
-            prices.read(function(url) return http:GetAsync(url,true) end)
-            values.Value=http:JSONEncode({data=prices.data,total=prices.total,fetched=prices.fetched,retryAt=prices.retryAt})
-            task.wait(math.max(1,prices.retryAt-workspace:GetServerTimeNow()))
+            prices.read(function(url) return http:GetAsync(url,true) end,book)
+            values.Value=http:JSONEncode({data=book.data,total=book.total,fetched=book.fetched,retryAt=book.retryAt})
+            task.wait(math.max(1,book.retryAt-workspace:GetServerTimeNow()))
         end
-    end)
+      end)
+    end
     while feed.Parent==RS do
         market.read(function(url) return http:GetAsync(url,true) end)
         feed.Value=http:JSONEncode({stock=market.cache,retryAt=market.retryAt})
@@ -190,9 +217,15 @@ end
 local seaOverride,filter,eco,alerts=0,1,false,true
 local page,open=0,false
 local inferredSea
+local regional={
+    ids={[2753915549]=1,[4442272183]=2,[79091703265657]=2,[7449423635]=3,[100117331123089]=3},
+    Factory={sea=2,lead=30,history="LastFactoryRaidEndedAt",anchorPhase="finish"},
+    Pirate={sea=3,lead=20,history="LastPirateRaidStartedAt",anchorPhase="start"}, pinned=false
+}
 local function sea()
     if seaOverride>0 then return seaOverride end
-    return tonumber(field(player,"Sea") or field(schedule(),"Sea") or field(workspace,"Sea") or field(RS,"Sea")) or inferredSea
+    return tonumber(field(player,"Sea") or field(schedule(),"Sea") or field(workspace,"Sea") or field(RS,"Sea"))
+        or regional.ids[game.PlaceId] or inferredSea
 end
 local keys={Fruit="NextFruitSpawnTime",Moon="NextFullMoonTime",Factory="NextFactoryRaidTime",
     Pirate="NextPirateRaidTime",Shop="NextRestockTime"}
@@ -215,19 +248,88 @@ local function published(k)
     local value=field(schedule(),key)
     if value==nil and k=="Shop" then value=field(RS:FindFirstChild("ShopStock"),key) end
     if value==nil then value=field(workspace,key) or field(RS,key) or field(Light,key) end
-    return tonumber(value)
+    local n=tonumber(value)
+    if (k=="Factory" or k=="Pirate") and n and n>=1e12 and n<1e13 then n=n/1000 end
+    return n
+end
+-- Memoria local del PlayerGui. Solo conserva horas de la instancia actual.
+function regional.remember(k,stamp,source)
+    local r=regional[k]
+    r.anchor,r.anchorSource=stamp,source
+    if stamp then estimate(k,stamp,"Estimado") else estimates[k]=nil end
+    if game.JobId and game.JobId~="" then
+        gui:SetAttribute("Atlas47"..k.."Job",game.JobId)
+        gui:SetAttribute("Atlas47"..k.."Time",stamp)
+    end
+end
+function regional.recover(k,t)
+    local r=regional[k]
+    if not r then return end
+    local stamp=tonumber(field(schedule(),r.history))
+    if stamp and stamp>=1e12 and stamp<1e13 then stamp=stamp/1000 end
+    local source="Registro del servidor"
+    if not valid(stamp) or stamp>t or t-stamp>=cfg.intervals[k] then
+        if r.checked then return end
+        r.checked=true
+        if not game.JobId or game.JobId=="" or gui:GetAttribute("Atlas47"..k.."Job")~=game.JobId then return end
+        stamp=gui:GetAttribute("Atlas47"..k.."Time")
+        source="Memoria de la partida"
+    end
+    if not valid(stamp) or stamp>t or t-stamp>=cfg.intervals[k] then return end
+    if r.at and r.phase~=r.anchorPhase and stamp<r.at then return end
+    if r.anchor and (stamp==r.anchor or stamp<r.anchor-60 or source=="Memoria de la partida") then return end
+    regional.remember(k,stamp,source)
+    r.phase,r.at,r.source,r.opens=r.anchorPhase,stamp,source,nil
+end
+-- Los avisos no son fechas de servidor. Una estimación vencida no inicia otro ciclo.
+function regional.signal(k,phase,t,source)
+    local r=regional[k]
+    if r.phase==phase and math.abs(t-r.at)<1200 then
+        if phase==r.anchorPhase and t<r.at and r.at-t<=60 and
+            (source=="Inicio publicado" or source=="Hora del aviso" and r.source=="Pantalla") then
+            r.at,r.source=t,source
+            regional.remember(k,t,source)
+        end
+        return
+    end
+    if r.at and t<r.at then return end
+    if r.phase=="start" and phase=="warning" and t-r.at<600 then return end
+    if r.phase=="finish" and phase~="finish" and t-r.at<60 then return end
+    r.phase,r.at,r.source=phase,t,source
+    if not inferredSea then inferredSea=r.sea end
+    if phase=="warning" then
+        regional.remember(k,nil,nil)
+        r.opens=t+r.lead
+    else
+        r.opens=nil
+        if phase==r.anchorPhase then
+            regional.remember(k,t,source)
+        elseif k=="Factory" then
+            regional.remember(k,nil,nil)
+        end
+    end
+end
+function regional.current(k,t)
+    local r=regional[k]
+    if not r then return false end
+    if active[k] then return true end
+    return k=="Factory" and r.phase=="start" and t<r.at+300
 end
 local function clock(k,t)
+    regional.recover(k,t)
     local stamp=published(k)
     if valid(stamp) and stamp>t then
         estimates[k]=nil
         return duration(stamp-t),"Servidor",stamp
     end
-    if k=="Factory" and active.Factory then return "En curso","Observado" end
+    local r=regional[k]
+    if r and r.opens and r.opens>t then return duration(r.opens-t),"Aviso ≈",r.opens end
+    if k=="Factory" and regional.current(k,t) then return "En curso","Observado" end
     local ref=estimates[k]
     if ref and ref.at>t then return duration(ref.at-t),ref.source,ref.at end
     if valid(stamp) or ref then return "Sin actualizar","Vencido" end
     if stamp and stamp~=0 then return "Revisar fecha","Inválido" end
+    if r then return "Esperando","Automático" end
     return "Sin horario","Sin datos"
 end
 
@@ -491,7 +593,7 @@ end
 local function eventKey(name)
     local key=name:lower():gsub("[%s_%-]","")
     if key=="factory" or key=="factoryraid" or key=="fabrica" or key=="fábrica" then return "Factory" end
-    if key=="pirateraid" or key=="asaltopirata" or key=="asaltodepiratas" then return "Pirate" end
+    if key=="pirate" or key=="pirateraid" or key=="asaltopirata" or key=="asaltodepiratas" then return "Pirate" end
 end
 local function readEvents(initial)
     local set,seen={},{}
@@ -501,12 +603,21 @@ local function readEvents(initial)
             if field(e,"Active")~=false and not (e:IsA("BoolValue") and not e.Value) then
                 seen[e]=firstSeen[e] or t
                 local k=eventKey(e.Name)
-                if k then set[k]=true end
+                if k then
+                    set[k]=true
+                    local start=tonumber(field(e,"StartedAt"))
+                    if valid(start) and start<=t and t-start<cfg.intervals[k] then
+                        regional.signal(k,"start",start,"Inicio publicado")
+                    elseif not initial and not active[k] then
+                        regional.signal(k,"start",t,"Actividad publicada")
+                    end
+                end
             end
         end
         if not initial then
-            if active.Factory and not set.Factory then estimate("Factory",t,"Estimado") end
-            if not active.Pirate and set.Pirate then estimate("Pirate",t,"Estimado") end
+            for _,k in ipairs({"Factory","Pirate"}) do
+                if active[k] and not set[k] then regional.signal(k,"finish",t,"Actividad publicada") end
+            end
         end
     end
     active,firstSeen=set,seen
@@ -521,6 +632,7 @@ local function bindEvents(initial)
         listen(events.ChildRemoved,rebuild,eventLinks)
         for _,e in ipairs(events:GetChildren()) do
             listen(e:GetAttributeChangedSignal("Active"),refresh,eventLinks)
+            listen(e:GetAttributeChangedSignal("StartedAt"),refresh,eventLinks)
             if e:IsA("BoolValue") then listen(e.Changed,refresh,eventLinks) end
             local function changed(o) if o.Name=="Active" then rebuild() end end
             listen(e.ChildAdded,changed,eventLinks) listen(e.ChildRemoved,changed,eventLinks)
@@ -588,14 +700,16 @@ local scale=new("UIScale",window)
 local lunarBadge
 local function resize()
     local size=screen.AbsoluteSize
-    local stack=size.X<480 and size.Y>520
+    local stack=size.X<480 and size.Y>(page==7 and 620 or 520)
     local factor=math.clamp(math.min((size.Y-52)/290,stack and .88 or (size.X-24)/520),.3,1)
     barScale.Scale=factor
     fold.Position=UDim2.new(1,-8,0,5)
     bar.Position=UDim2.new(1,-8,0,40)
     local top=stack and math.ceil(290*factor)+48 or 40
     local rightMargin=stack and 8 or math.ceil(138*factor)+16
-    scale.Scale=math.max(.1,math.min(1,(size.X-rightMargin-8)/382,(size.Y-top-8)/264))
+    local height=page==7 and 410 or 264
+    window.Size=px(382,height)
+    scale.Scale=math.max(.1,math.min(1,(size.X-rightMargin-8)/382,(size.Y-top-8)/height))
     window.Position=px(math.max(4,math.floor(size.X-rightMargin-382*scale.Scale)),top)
     if lunarBadge then lunarBadge.Position=UDim2.new(.5,0,0,40) end
 end
@@ -621,7 +735,7 @@ local list=new("ScrollingFrame",window,{Position=px(10,102),Size=px(362,94),Back
 local footer=text(window,12,230,358,32,"",11,dim)
 footer.TextWrapped=true
 local rows,used={},0
-local function row(title,sub,value,color)
+local function row(title,sub,value,color,quote)
     if used>=cfg.maxRows then return end
     used=used+1
     local r=rows[used]
@@ -633,6 +747,20 @@ local function row(title,sub,value,color)
         rows[used]=r
     end
     r.box.Visible=true
+    if r.hit and (page~=7 or not quote) then r.hit.Visible=false r.item=nil end
+    -- Se reutilizan las filas al cambiar de pestaña. Restablecer el aspecto
+    -- normal también cuando la nueva fila es un regalo o un evento.
+    local style=quote and quote.style
+    local premium=style and style.edge>0
+    local muted=style and style.muted or 0
+    r.box.BackgroundColor3=premium and style.fill or card
+    r.box.BackgroundTransparency=muted
+    r.title.TextTransparency=muted*.7
+    r.value.TextTransparency=muted*.7
+    r.sub.TextTransparency=muted*.4
+    r.title.Size=px(quote and 188 or 213,22)
+    r.value.Position=px(quote and 197 or 222,1)
+    r.value.Size=px(quote and 149 or 124,22)
     tint(r.title,ink) put(r.title,title) put(r.sub,sub) put(r.value,value or "") tint(r.value,color or mint)
 end
 local function hero(a,b,c,d,color)
@@ -640,7 +768,7 @@ local function hero(a,b,c,d,color)
     tint(timer,color or mint) rail.BackgroundColor3=color or mint
 end
 local function colorOf(source)
-    return source=="Servidor" and mint or (source=="Manual" or source=="Estimado" or source=="Preliminar") and gold or dim
+    return source=="Servidor" and mint or (source=="Manual" or source=="Estimado" or source=="Preliminar" or source=="Aviso ≈") and gold or dim
 end
 local function actions(a,b)
     actionA.Visible=a~=nil actionB.Visible=b~=nil
@@ -648,8 +776,51 @@ local function actions(a,b)
     if b then put(actionB,b) end
 end
 local yellow=hex("FFDF26")
+-- Color de origen en el punto. El borde y el precio reflejan el valor físico.
+prices.tiers={
+    {min=1e9,accent=hex("FFB6E9"),fill=hex("391E40"),edge=2.5,fade=0,muted=0,dot=14},
+    {min=1e8,accent=hex("FFD076"),fill=hex("332414"),edge=2,fade=0,muted=0,dot=13},
+    {min=1e7,accent=mint,fill=hex("122E2A"),edge=1.5,fade=.04,muted=0,dot=12},
+    {min=1e6,accent=sky,fill=bg,edge=0,fade=.14,muted=.07,dot=10},
+    {min=0,accent=dim,fill=bg,edge=0,fade=.40,muted=.22,dot=8}
+}
+prices.aliases={
+    cohete="rocket",giro="spin",cuchilla="blade",espada="blade",resorte="spring",muelle="spring",
+    bomba="bomb",humo="smoke",pincho="spike",pico="spike",llama="flame",fuego="flame",
+    halcon="eagle",aguila="eagle",hielo="ice",arena="sand",oscuridad="dark",diamante="diamond",
+    luz="light",goma="rubber",caucho="rubber",fantasma="ghost",terremoto="quake",temblor="quake",
+    buda="buddha",amor="love",creacion="creation",arana="spider",sonido="sound",fenix="phoenix",
+    rayo="lightning",dolor="pain",ventisca="blizzard",gravedad="gravity",mamut="mammoth",
+    masa="dough",sombra="shadow",veneno="venom",espiritu="spirit",tigre="tiger",iman="magnet",
+    dragonoeste="dragonwest",dragoneste="dragoneast",westdragon="dragonwest",eastdragon="dragoneast",
+    dragondeloeste="dragonwest",dragondeleste="dragoneast"
+}
+function prices.norm(name)
+    local key=name:lower():gsub("Á","a"):gsub("É","e"):gsub("Í","i"):gsub("Ó","o"):gsub("Ú","u"):gsub("Ñ","n")
+        :gsub("á","a"):gsub("é","e"):gsub("í","i"):gsub("ó","o"):gsub("ú","u"):gsub("ñ","n")
+        :gsub("^%s*fruta%s+de%s+",""):gsub("^%s*fruta%s+",""):gsub("%s+fruit%s*$",""):gsub("[%s%p]","")
+    return prices.aliases[key] or key
+end
+function prices.index()
+    if prices.indexed==prices.data then return end
+    prices.byName={}
+    for _,item in ipairs(prices.data) do
+        if type(item.name)=="string" and type(item.weight)=="number" and type(item.value)=="string" then
+            for _,tier in ipairs(prices.tiers) do
+                if item.weight>=tier.min then
+                    prices.byName[prices.norm(item.name)]={item=item,style=tier}
+                    break
+                end
+            end
+        end
+    end
+    prices.indexed=prices.data
+end
+function prices.lookup(name)
+    return prices.byName[prices.norm(name)]
+end
 local pinPool,shown={},0
-local function pin(part,title,color,priority,place)
+local function pin(part,title,color,priority,place,quote,distance)
     if shown>=cfg.maxPins*2 then return end
     shown=shown+1
     local b=pinPool[shown]
@@ -662,20 +833,49 @@ local function pin(part,title,color,priority,place)
         label.TextXAlignment=Enum.TextXAlignment.Center
         local caption=text(tag,4,20,168,16,"",11,dim)
         caption.TextXAlignment=Enum.TextXAlignment.Center
-        b={gui=guiPin,dot=dot,label=label,tag=tag,caption=caption}
+        local price=right(text(tag,113,0,56,23,"",13,mint,bold))
+        local edge=new("UIStroke",tag,{Enabled=false,Thickness=1,ApplyStrokeMode=Enum.ApplyStrokeMode.Border})
+        b={gui=guiPin,dot=dot,label=label,tag=tag,caption=caption,price=price,edge=edge}
         pinPool[shown]=b
     end
     b.gui.Adornee=part b.gui.Enabled=true b.dot.BackgroundColor3=color
     b.priority=priority==true
     b.slot=0
     b.gui.SizeOffset=Vector2.new(0,0)
-    b.tag.BackgroundColor3=b.priority and yellow or bg
+    local style=quote and quote.style
+    local fade=style and style.fade or 0
+    local muted=style and style.muted or 0
+    local size=style and style.dot or 10
+    b.dot.Size=px(size,size)
+    b.dot.Position=px(89-size/2,0)
+    b.dot.BackgroundTransparency=b.priority and 0 or muted
+    b.tag.BackgroundColor3=b.priority and yellow or (style and style.fill or bg)
+    b.tag.BackgroundTransparency=b.priority and fade*.45 or fade
+    b.label.TextTransparency=b.priority and 0 or muted
+    b.caption.TextTransparency=b.priority and 0 or muted
+    b.price.TextTransparency=b.priority and 0 or muted
+    b.price.Visible=quote~=nil
+    b.edge.Enabled=style~=nil and style.edge>0
+    b.rank=b.priority and 1 or b.edge.Enabled and 2 or 3
+    if b.edge.Enabled then
+        b.edge.Color=b.priority and bg or style.accent
+        b.edge.Thickness=style.edge
+    end
+    b.label.TextXAlignment=quote and Enum.TextXAlignment.Left or Enum.TextXAlignment.Center
+    b.label.Size=px(quote and 105 or 168,24)
+    b.label.Position=px(quote and 8 or 4,0)
+    b.caption.TextXAlignment=quote and Enum.TextXAlignment.Left or Enum.TextXAlignment.Center
+    b.caption.Position=px(quote and 8 or 4,20)
     tint(b.label,b.priority and bg or ink)
     tint(b.caption,b.priority and bg or dim)
+    tint(b.price,b.priority and bg or (style and style.accent or mint))
+    put(b.price,quote and quote.item.value or "")
     local showPlace=place and place~="Sin isla"
-    b.tag.Size=px(176,showPlace and 38 or 24)
-    b.caption.Visible=not not showPlace
-    put(b.caption,showPlace and place or "")
+    local caption=showPlace and place or ""
+    if quote then caption=distance..(showPlace and " · "..place or "") end
+    b.tag.Size=px(176,caption~="" and 38 or 24)
+    b.caption.Visible=caption~=""
+    put(b.caption,caption)
     put(b.label,title)
 end
 -- El orden de creación no garantiza prioridad entre dos BillboardGui.
@@ -685,11 +885,11 @@ local function avoidOverlap()
     local camera=workspace.CurrentCamera
     if not camera then return end
     local placed={}
-    for pass=1,2 do
+    for pass=1,3 do
         for i=1,shown do
             local b=pinPool[i]
             local obj=b.gui.Adornee
-            if obj and obj.Parent and b.priority==(pass==1) then
+            if obj and obj.Parent and b.rank==pass then
                 local pos,onScreen=camera:WorldToViewportPoint(obj.Position+b.gui.StudsOffsetWorldSpace)
                 local offset=0
                 if onScreen then
@@ -808,7 +1008,58 @@ end
 local titleNames={islandname=true,islandtitle=true,locationname=true,locationtitle=true,areaname=true,areatitle=true}
 
 
--- Anuncios públicos de la interfaz, sin chat ni nombres de jugadores.
+-- Solo avisos de interfaz y mensajes del sistema sin autor jugador.
+function regional.announce(text,source,sent)
+    if type(text)~="string" or #text>640 then return end
+    local s=text:gsub("<[^>]+>",""):lower():gsub("á","a"):gsub("Á","a")
+    -- Normalización UTF-8 de acentos y signos de exclamación.
+    s=s:gsub("é","e"):gsub("É","e"):gsub("í","i"):gsub("ó","o"):gsub("ú","u")
+        :gsub("Í","i"):gsub("Ó","o"):gsub("Ú","u")
+        :gsub("¡",""):gsub("[%p%s]+"," "):match("^%s*(.-)%s*$")
+    s=s:gsub("^system ",""):gsub("^sistema ","")
+    local k,phase
+    if s=="we are breaching the factory in 30 seconds"
+        or (s:find("fabrica",1,true) and s:find("en 30 segundos",1,true)) then
+        k,phase="Factory","warning"
+    elseif s:find("the factory has been breached",1,true)
+        or (s:find("fabrica",1,true) and s:find("5 minutos",1,true) and s:find("veneno",1,true)) then
+        k,phase="Factory","start"
+    elseif s:match("101 factory malf+unction") or s:find("factory poison control activated",1,true)
+        or (s:find("fabrica",1,true) and (s:find("destruida",1,true)
+        or s:find("101",1,true) and s:find("fin",1,true)
+        or s:find("veneno",1,true) and s:find("activado",1,true))) then
+        k,phase="Factory","finish"
+    elseif s:find("pirates have been spotted approaching the castle",1,true)
+        or s:find("piratas",1,true) and s:find("acerca",1,true) and s:find("castillo",1,true) then
+        k,phase="Pirate","warning"
+    elseif s:find("pirates are raiding castle on the sea",1,true)
+        or s:find("piratas",1,true) and s:find("castillo",1,true)
+        and (s:find("asaltando",1,true) or s:find("atacando",1,true) or s:find("saqueando",1,true)) then
+        k,phase="Pirate","start"
+    elseif s:find("pirates have stopped raiding",1,true)
+        or s:find("defeated at least 1 pirate",1,true) and s:find("fragments",1,true)
+        or s:find("piratas han dejado de",1,true)
+        or s:find("al menos 1 pirata",1,true) and s:find("fragmentos",1,true) then
+        k,phase="Pirate","finish"
+    end
+    if not k then return end
+    local time=now()
+    if valid(sent) and sent<=time then
+        if time-sent>60 then return end
+        time,source=sent,"Hora del aviso"
+    end
+    regional.signal(k,phase,time,source)
+    return true
+end
+do
+    local chat=game:GetService("TextChatService")
+    if chat and chat.MessageReceived then
+        listen(chat.MessageReceived,function(msg)
+            if msg.TextSource~=nil then return end
+            regional.announce(msg.Text,"Sistema",msg.Timestamp and msg.Timestamp.UnixTimestampMillis/1000)
+        end)
+    end
+end
 local announcements={}
 local function publicAnnouncement(title)
     local low=title:lower()
@@ -849,6 +1100,7 @@ local function visibleBanner(o)
     local title=cleanPlace(o.ContentText)
     local raw=cleanPlace(o.Text)
     if title=="" then title=raw end
+    if #title>=14 and #title<=230 and regional.announce(title,"Pantalla") then return end
     if #title<=110 and title:find("%d") then publicAnnouncement(title) end
     if #title<2 or #title>64 or title:find("[%d:]") then return end
     local bracket=tostring(o.ContentText or ""):match("^%s*<[^<>]+>%s*$")
@@ -936,6 +1188,7 @@ local function locate(obj,p)
 end
 local filters={"Todas","Naturales","Soltadas","Sin origen"}
 local function scan(isGift)
+    if not isGift then prices.index() end
     local root=player.Character and player.Character:FindFirstChild("HumanoidRootPart")
     local result,total={},0
     local source=isGift and nearby(root,now()) or fruits
@@ -954,14 +1207,22 @@ local function scan(isGift)
                     local k=tostring(field(obj,"Origin") or field(obj,"SpawnType")):lower()
                     local kind=k=="natural" and 2 or (k=="dropped" or k=="playerdrop") and 3 or 4
                     if isGift or filter==1 or kind==filter then
-                        table.insert(result,{obj=obj,part=part,d=d,p=p,kind=kind})
+                        local record={obj=obj,part=part,d=d,p=p,kind=kind}
+                        if not isGift then
+                            local title=tostring(field(obj,"FruitName") or obj.Name):match("^%s*(.-)%s*$")
+                            record.title=title:lower()=="fruit" and "Sin identificar" or title
+                            record.quote=prices.lookup(title)
+                            record.weight=record.quote and record.quote.item.weight or 0
+                        end
+                        table.insert(result,record)
                     end
                 end
             end
         end
     end
     table.sort(result,function(a,b)
-        if not isGift and (a.kind==2)~=(b.kind==2) then return a.kind==2 end
+        if not isGift and a.weight~=b.weight then return a.weight>b.weight end
+        if not isGift and a.weight==0 and (a.kind==2)~=(b.kind==2) then return a.kind==2 end
         return a.d<b.d
     end)
     return result,total,root
@@ -1093,9 +1354,20 @@ end
 
 
 local function mapPage(gift,t,details)
+    if not gift and next(fruits) then prices.poll(t) end
     local found,total,root=scan(gift)
     local index=gift and 6 or 2
     local enabled=layers[index]
+    -- Reservar un punto natural sin alterar el orden por precio del panel.
+    local extraNatural
+    if not gift and enabled and #found>cfg.maxPins then
+        for i,entry in ipairs(found) do
+            if entry.kind==2 then
+                if i>cfg.maxPins then extraNatural=entry end
+                break
+            end
+        end
+    end
     local toggle=enabled and "Puntos · Sí" or "Puntos · No"
     put(tabs[index],tabNames[index]..(enabled and (" · "..#found) or ""))
     if details and gift then
@@ -1121,19 +1393,31 @@ local function mapPage(gift,t,details)
             if details then row("Regalo · "..state,pos,dist,purple) end
             if enabled and i<=cfg.maxPins then pin(r.part,state.." · "..dist,purple) end
         else
-            local title=tostring(field(obj,"FruitName") or obj.Name):match("^%s*(.-)%s*$")
-            if title:lower()=="fruit" then title="Sin identificar" end
+            local title,quote=r.title,r.quote
             local label=({"","Natural","Soltada","Sin origen"})[r.kind]
             local color=r.kind==2 and yellow or r.kind==3 and purple or sky
-            if details then row(title.." · "..label,pos,dist,color) tint(rows[used].title,r.kind==2 and yellow or ink) end
-            if enabled and i<=cfg.maxPins then pin(r.part,title.." · "..dist,color,r.kind==2,place) end
+            if details then
+                local accent=quote and quote.style.accent or color
+                row(title.." · "..label,pos,quote and quote.item.value.." · "..dist or dist,accent,quote)
+                tint(rows[used].title,r.kind==2 and yellow or (quote and quote.style.edge>0 and accent or ink))
+            end
+            if enabled and i<=cfg.maxPins and not (extraNatural and i==cfg.maxPins) then
+                pin(r.part,quote and quote.item.name or title.." · "..dist,color,r.kind==2,place,quote,dist)
+            end
         end
+    end
+    if extraNatural then
+        local r=extraNatural
+        local dist=root and string.format("%.0f studs",r.d) or "Sin distancia"
+        pin(r.part,r.quote and r.quote.item.name or r.title.." · "..dist,yellow,true,locate(r.obj,r.p),r.quote,dist)
     end
     if not details then return end
     if not root then return "Esperando al personaje para medir distancias." end
     if #found==0 then row(gift and "Sin regalos a la vista" or "Sin coincidencias",gift and "Pulsa Marcar caja y haz clic sobre ella." or "Prueba otro filtro o revisa los datos disponibles.","",dim) end
     if gift then return picking and "Haz clic en la caja visible. Repite para quitar tu marca." or string.format("Posibles por nombre · Fotogramas ≥120 ms: %d · Máx. %.0f ms",longFrames,maxDt*1000) end
-    return "Amarillo = natural  ·  ≈ zona cercana  ·  "..(lastPlace and ("Última zona: "..lastPlace) or "Sin llegadas registradas")
+    if prices.busy then return "Consultando valores de intercambio…" end
+    if #prices.data==0 then return "Sin cotizaciones · Amarillo indica una fruta natural." end
+    return "Amarillo = natural · Borde desde 10M · Valores de intercambio"
 end
 local function announcementRow(t)
     if announcements.giftNoticeAt and announcements.giftNoticeAt>t then
@@ -1141,15 +1425,28 @@ local function announcementRow(t)
     end
 end
 function dock.eventsPage(t)
-    announcementRow(t)
     local k=raid()
-    actions(syncText(k,t),alerts and "Avisos · Sí" or "Avisos · No")
+    actions((k or regional.pinned) and (regional.pinned and "Quitar reloj" or "Fijar reloj") or nil,alerts and "Avisos · Sí" or "Avisos · No")
     if k then
         local value,src=clock(k,t)
-        hero(names[k]..(active[k] and " · activo" or ""),k=="Factory" and "Reino de la Rosa · próximo aviso" or "Castillo del Mar · próximo asalto",value,src,colorOf(src))
+        local r=regional[k]
+        local place=k=="Factory" and "Reino de la Rosa" or "Castillo del Mar"
+        local sub=src=="Aviso ≈" and "Inicio tras el aviso" or src=="Estimado" and
+            (k=="Factory" and "Hasta el próximo aviso" or "Hasta el próximo asalto") or place
+        hero(names[k]..(regional.current(k,t) and " · activo" or ""),sub,value,src,colorOf(src))
+        if r.anchor and src=="Estimado" then
+            local label=k=="Factory" and "Último cierre" or "Último inicio"
+            row(label,r.anchorSource.." · hace "..duration(t-r.anchor),os.date("!%H:%M:%S UTC",math.floor(r.anchor)),sky)
+        elseif r.at then
+            local label=({warning="Aviso previo",start="Inicio detectado",finish="Fin detectado"})[r.phase]
+            row(label,r.source.." · hace "..duration(t-r.at),place,sky)
+        elseif src~="Servidor" then
+            row("Escuchando avisos","Se sincroniza al recibir una señal del evento.","Auto",sky)
+        end
     else
-        hero("Eventos",sea()==1 and "Sin asalto regional en el mar 1" or "Elige tu mar en la barra superior","—","Sin selección",dim)
+        hero("Eventos",sea()==1 and "Sin asalto regional en el mar 1" or "Esperando una zona o aviso","—","Automático",dim)
     end
+    announcementRow(t)
     local ordered={}
     for obj in pairs(firstSeen) do table.insert(ordered,obj) end
     table.sort(ordered,function(a,b) return a.Name<b.Name end)
@@ -1162,9 +1459,8 @@ function dock.eventsPage(t)
         if valid(ends) and ends>t then label="Tiempo restante · servidor" value=duration(ends-t) end
         row(names[eventKey(obj.Name)] or obj.Name,label,value,mint)
     end
-    if #ordered==0 and not (announcements.giftNoticeAt and announcements.giftNoticeAt>t) then row(events and "Sin eventos activos" or "Actividad sin publicar","El horario y la actividad se leen por separado.","",dim) end
-    if k then row("Referencia del ciclo",k=="Factory" and "Desde el final de la fábrica" or "Desde el inicio del asalto",cfg.intervals[k]/60 .." min",gold) end
-    return "El botón de sincronización requiere dos clics. Los avisos solo aparecen al abrir."
+    if k then row("Ciclo estimado",k=="Factory" and "Desde el final de la fábrica" or "Desde el inicio del asalto",cfg.intervals[k]/60 .." min",gold) end
+    return "Automático · Servidor indica una fecha publicada. Los avisos y ciclos son aproximados."
 end
 function dock.moonPage(t)
     local v,s,label,status,hour=lunar(t)
@@ -1325,70 +1621,168 @@ function dock.home(t)
     return "Servidor = fecha publicada  ·  Estimado = ciclo calculado  ·  Manual = tu referencia"
 end
 
-prices.search=round(new("TextBox",window,{Position=px(10,45),Size=px(242,40),
+prices.category=1
+prices.offer={}
+prices.limitMessage="Oferta completa · Pulsa un objeto para quitarlo."
+prices.tabs={}
+prices.slots={}
+prices.panel=frame(window,0,0,382,410,bg,1)
+prices.panel.BackgroundTransparency=1
+prices.panel.Visible=false
+for i,title in ipairs({"Frutas","Pases y objetos","Aspectos"}) do
+    local tab=button(prices.panel,10+(i-1)*122,41,118,28,title,card)
+    tab.TextSize=12
+    prices.tabs[i]=tab
+end
+prices.search=round(new("TextBox",window,{Position=px(10,75),Size=px(242,31),
     BackgroundColor3=card,BorderSizePixel=0,TextColor3=ink,PlaceholderColor3=dim,
     PlaceholderText="Buscar fruta…",Text="",Font=normal,TextSize=14,ClearTextOnFocus=false,
     TextXAlignment=Enum.TextXAlignment.Left,Visible=false}),9)
 new("UIPadding",prices.search,{PaddingLeft=UDim.new(0,10),PaddingRight=UDim.new(0,8)})
-prices.sort=button(window,258,45,114,40,"Valor ↓",raised)
+prices.sort=button(window,258,75,114,31,"Valor ↓",raised)
 prices.sort.Visible=false
 prices.sort.TextSize=13
-function prices.poll(t)
-    local feed=RS:FindFirstChild(prices.key)
+prices.count=text(prices.panel,12,258,95,30,"",13,ink,bold)
+prices.sum=right(text(prices.panel,108,258,176,30,"",16,mint,bold))
+prices.clear=button(prices.panel,293,260,79,26,"Vaciar",raised)
+prices.clear.TextSize=12
+for i=1,4 do
+    local slot=button(prices.panel,10+(i-1)%2*184,292+math.floor((i-1)/2)*42,178,38,"",card)
+    local name=text(slot,8,1,146,18,"",12,ink,bold)
+    local amount=text(slot,8,19,146,17,"",11,mint)
+    local remove=right(text(slot,153,4,17,30,"×",17,dim,bold))
+    prices.slots[i]={button=slot,name=name,amount=amount,remove=remove}
+    listen(slot.Activated,function()
+        if prices.offer[i] then table.remove(prices.offer,i) prices.tray() end
+    end)
+end
+function prices.tray()
+    if notice==prices.limitMessage then
+        notice=""
+        noticeUntil=0
+        put(footer,"")
+    end
+    local total=0
+    for i,slot in ipairs(prices.slots) do
+        local item=prices.offer[i]
+        put(slot.name,item and item.name or "Espacio "..i)
+        tint(slot.name,item and ink or dim)
+        put(slot.amount,item and item.value or "Libre")
+        tint(slot.amount,item and mint or dim)
+        slot.remove.Visible=item~=nil
+        slot.button.AutoButtonColor=item~=nil
+        if item then total=total+item.weight end
+    end
+    prices.totalOffer=total
+    put(prices.count,"Oferta  "..#prices.offer.."/4")
+    local digits=string.format("%.0f",total):reverse():gsub("(%d%d%d)","%1."):reverse():gsub("^%.","")
+    put(prices.sum,digits)
+    prices.clear.AutoButtonColor=#prices.offer>0
+    tint(prices.clear,#prices.offer>0 and ink or dim)
+end
+listen(prices.clear.Activated,function() table.clear(prices.offer) prices.tray() end)
+prices.tray()
+function prices.attach(r,item)
+    if not r.hit then
+        r.hit=new("TextButton",r.box,{Position=px(0,0),Size=px(355,44),Text="",BackgroundTransparency=1,BorderSizePixel=0})
+        listen(r.hit.Activated,function()
+            if page~=7 or not r.item or r.item.weight<=0 then return end
+            if #prices.offer>=4 then
+                message(prices.limitMessage)
+                put(footer,notice)
+                return
+            end
+            table.insert(prices.offer,r.item)
+            prices.tray()
+        end)
+    end
+    r.item=item
+    r.hit.Visible=item.weight>0
+end
+function prices.poll(t,book)
+    book=book or prices
+    local feed=RS:FindFirstChild(book.key)
     if feed and feed:IsA("StringValue") then
-        if feed.Value~=prices.last then
-            prices.last=feed.Value
+        if feed.Value~=book.last then
+            book.last=feed.Value
             local ok,v=pcall(function() return game:GetService("HttpService"):JSONDecode(feed.Value) end)
             if ok and type(v)=="table" and type(v.data)=="table" then
-                prices.data,prices.total,prices.fetched=v.data,v.total,v.fetched
-                prices.retryAt=v.retryAt or 0
-                prices.dirty=true
+                book.data,book.total,book.fetched=v.data,v.total,v.fetched
+                book.retryAt=v.retryAt or 0
+                book.dirty=true
             end
         end
         return
     end
-    if prices.busy or t<prices.retryAt then return end
-    prices.busy=true
+    if book.busy or t<book.retryAt then return end
+    book.busy=true
     task.spawn(function()
-        if not alive or page~=7 then prices.busy=false return end
+        if not alive or not ((page==7 and prices.catalogs[prices.category]==book)
+            or (book==prices and (page==2 or layers[2]))) then book.busy=false return end
         prices.read(function(url)
             if not alive then error("closed") end
             return game:HttpGet(url,true)
-        end)
+        end,book)
     end)
 end
 function prices.view(t)
     actions(nil,nil)
-    prices.poll(t)
+    local book=prices.catalogs[prices.category]
+    prices.poll(t,book)
+    prices.index()
+    for i,tab in ipairs(prices.tabs) do
+        tab.BackgroundColor3=i==prices.category and mint or card
+        tint(tab,i==prices.category and bg or dim)
+    end
     put(prices.sort,prices.alpha and "Nombre A–Z" or "Valor ↓")
-    if prices.dirty then
-        table.sort(prices.data,function(a,b)
+    if book.dirty or book.lastAlpha~=prices.alpha then
+        table.sort(book.data,function(a,b)
             if prices.alpha or a.weight==b.weight then return a.name<b.name end
             return a.weight>b.weight
         end)
-        prices.dirty=false
+        book.dirty=false
+        book.lastAlpha=prices.alpha
     end
     local query=prices.search.Text:lower():match("^%s*(.-)%s*$")
     local n=0
-    for _,item in ipairs(prices.data) do
-        if item.name:lower():find(query,1,true) then
+    for _,item in ipairs(book.data) do
+        local kind="Fruta física"
+        if book.slug=="gamepasses" then
+            kind=item.name=="Dark Blade" and "Arma" or item.name:find("Scrolls",1,true) and "Misceláneo" or "Pase"
+        elseif book.slug=="skins" then kind="Aspecto especial" end
+        if used<cfg.maxRows and (item.name:lower():find(query,1,true) or kind:lower():find(query,1,true)) then
             n=n+1
-            row(item.name,"Valor de intercambio · Física",item.value,item.weight>=100000000 and gold or mint)
+            local quote=book==prices and prices.lookup(item.name) or nil
+            if not quote then
+                for _,tier in ipairs(prices.tiers) do
+                    if item.weight>=tier.min then quote={style=tier} break end
+                end
+            end
+            row(item.name,kind..(item.weight>0 and "   ·   + Añadir a la oferta" or "   ·   Sin valor numérico"),
+                item.value,quote and quote.style.accent or dim,quote)
+            if quote and quote.style.edge>0 then tint(rows[used].title,quote.style.accent) end
+            prices.attach(rows[used],item)
         end
     end
-    if #prices.data==0 then
-        local pending=prices.busy or t>=prices.retryAt
+    if #book.data==0 then
+        local pending=book.busy or t>=book.retryAt
         row(pending and "Consultando precios…" or "Sin datos de precios",
-            pending and "Cargando la lista de Blox Fruits Values." or "Reintento automático",pending and "" or duration(prices.retryAt-t),dim)
+            pending and "Cargando la lista de Blox Fruits Values." or "Reintento automático",pending and "" or duration(book.retryAt-t),dim)
     elseif n==0 then
         row("Sin resultados","Busca por el nombre en inglés.","",dim)
     end
-    local partial=prices.total==0 or #prices.data<prices.total
-    local age=prices.fetched and (" · hace "..math.max(0,math.floor((t-prices.fetched)/60)).." min") or ""
-    return "Blox Fruits Values · "..n.." frutas"..(partial and " · parcial" or "")..age
+    if book.busy then return "Blox Fruits Values · Cargando…  "..#book.data.." de "..(book.total>0 and book.total or "…") end
+    local partial=book.total==0 or #book.data<book.total
+    local age=book.fetched and (" · hace "..math.max(0,math.floor((t-book.fetched)/60)).." min") or ""
+    return "Blox Fruits Values · "..n.." resultados"..(partial and " · parcial" or "")..age
 end
 dock.screens={dock.home,function(t) return mapPage(false,t,true) end,dock.moonPage,dock.eventsPage,dock.shopPage,function(t) return mapPage(true,t,true) end,prices.view}
 dock.lastWarn={}
+regional.badge=button(screen,0,0,298,32,"",bg)
+regional.badge.AnchorPoint=Vector2.new(.5,0)
+regional.badge.TextSize=12
+regional.badge.Visible=false
+outline(regional.badge)
 local function paint()
     local t=now()
     if indexStarted and not layers[6] and page~=6 then endIndex() end
@@ -1412,8 +1806,18 @@ local function paint()
         put(lunarBadge,"Luna llena · "..value.." · "..src)
         tint(lunarBadge,colorOf(src))
     end
+    local key=raid()
+    regional.badge.Visible=regional.pinned and key~=nil and (not open or dock.folded)
+    if regional.badge.Visible then
+        local v,src=clock(key,t)
+        regional.badge.Position=UDim2.new(.5,0,0,lunarBadge.Visible and 76 or 40)
+        put(regional.badge,names[key].." · "..v.." · "..src)
+        tint(regional.badge,colorOf(src))
+    end
     if not open then clearPins() return end
     block.Visible=page~=7
+    prices.panel.Visible=page==7
+    footer.Position=px(12,page==7 and 375 or 230)
     prices.search.Visible=page==7
     prices.sort.Visible=page==7
     measure(t)
@@ -1426,8 +1830,8 @@ local function paint()
     local hint=dock.screens[page](t)
     clearPins()
     local controls=page==5 or actionA.Visible or actionB.Visible
-    list.Position=px(10,page==7 and 91 or 102)
-    list.Size=px(362,page==7 and 137 or controls and 94 or 124)
+    list.Position=px(10,page==7 and 112 or 102)
+    list.Size=px(362,page==7 and 140 or controls and 94 or 124)
     if actionA.Visible then actionA.Size=px(actionB.Visible and 178 or 362,26) end
     if actionB.Visible then
         actionB.Position=px(actionA.Visible and 194 or 10,202)
@@ -1448,7 +1852,7 @@ local function paint()
     tint(footer,noticeUntil>t and mint or dim)
 end
 dock.running=false
-function dock.activeUI() return alive and (open or pinned or layers[2] or layers[6]) end
+function dock.activeUI() return alive and (open or pinned or regional.pinned or layers[2] or layers[6]) end
 local function refresh()
     if not alive then return end
     local ok,err=pcall(paint)
@@ -1474,6 +1878,7 @@ end
 local function choose(n)
     picking=false
     page=page==n and 0 or n
+    resize()
     open=page~=0
     window.Visible=open and not dock.folded
     for _,b in ipairs(market.buttons) do b.Visible=false end
@@ -1493,13 +1898,27 @@ function dock.foldMenu(hidden)
     bar.Visible=not hidden
     window.Visible=open and not hidden
     put(fold,hidden and "‹  Atlas" or "Atlas  ›")
-    fold.BackgroundColor3=hidden and (layers[2] or layers[6] or pinned) and hex("275453") or bg
+    fold.BackgroundColor3=hidden and (layers[2] or layers[6] or pinned or regional.pinned) and hex("275453") or bg
     update()
 end
 listen(fold.Activated,function() dock.foldMenu(not dock.folded) end)
+listen(regional.badge.Activated,function()
+    if dock.folded then dock.foldMenu(false) end
+    if page~=4 then choose(4) end
+end)
 listen(prices.search:GetPropertyChangedSignal("Text"),function()
     if page==7 then list.CanvasPosition=Vector2.new(0,0) refresh() end
 end)
+for i,tab in ipairs(prices.tabs) do
+    listen(tab.Activated,function()
+        if prices.category==i then return end
+        prices.category=i
+        prices.search.PlaceholderText=({"Buscar fruta…","Buscar pase, arma u objeto…","Buscar aspecto…"})[i]
+        prices.search.Text=""
+        list.CanvasPosition=Vector2.new(0,0)
+        refresh()
+    end)
+end
 listen(prices.sort.Activated,function()
     prices.alpha=not prices.alpha
     prices.dirty=true
@@ -1538,7 +1957,7 @@ listen(actionA.Activated,function()
     if page==1 then sync("Fruit")
     elseif page==2 then filter=filter%#filters+1 list.CanvasPosition=Vector2.new(0,0)
     elseif page==3 then pinned=not pinned
-    elseif page==4 then sync(raid())
+    elseif page==4 then regional.pinned=not regional.pinned
     elseif page==6 then layers[6]=not layers[6] end
     update()
 end)
