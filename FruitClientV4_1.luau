@@ -1,4 +1,4 @@
--- Fruit Atlas 5.0 • Memoria de relojes. Solo lee avisos y datos publicados.
+-- Fruit Atlas 5.1 • Reconoce los avisos de recompensa y conserva los relojes.
 -- En Studio usa un LocalScript en StarterPlayerScripts y una copia como Script
 -- en ServerScriptService con HTTP habilitado para compartir la consulta web.
 local cfg = {radius=1500, maxPins=12, normal=0.5, eco=1.5,
@@ -1214,8 +1214,85 @@ regional.restoreClocks(now())
 dock.roll={cycle=7200,id="Normal",key="NextGachaTime"}
 dock.winter={cycle=3600,id="Festivo",key="NextFestiveGachaTime"}
 dock.clocks={selected=dock.roll,pinned=memory.get("Pin")==1}
+-- La selección del jugador solamente aporta contexto. Nunca inicia una cuenta.
+dock.reward={}
+function dock.reward.action(line)
+    if line=="comprar" or line=="buy" or line=="confirmar" or line=="confirm" or line=="purchase"
+        or line=="girar" or line=="roll" or line=="spin" or line=="tirar" or line=="250"
+        or line:match("^250%s*cand") or line:match("^250%s*dulce") then return "buy" end
+    if line=="cancelar" or line=="cancel" or line=="nevermind" or line=="olvidalo" or line=="salir" then return "cancel" end
+end
+function dock.reward.failed(line)
+    return line:find("insuficiente") or line:find("not enough") or line:find("insufficient")
+        or line:find("no tienes suficiente") or line:find("no tienes bastante") or line:find("cannot afford")
+        or line:find("compra fallida") or line:find("purchase failed") or line:find("cancelad")
+        or line:find("canceled") or line:find("cancelled") or line:find("inventario lleno") or line:find("inventory full")
+end
+do
+    local starts={"obtuviste","has obtenido","recibiste","has recibido","conseguiste","ganaste","has ganado",
+        "te ha tocado","te toco","articulo obtenido","objeto obtenido","item obtained","you got",
+        "you received","you obtained","you have received","you have obtained","you rolled","you won",
+        "you have rolled","fruit obtained","fruta obtenida"}
+    function dock.reward.prefix(line)
+        for _,prefix in ipairs(starts) do
+            if line:sub(1,#prefix)==prefix then return #prefix end
+        end
+    end
+    local names={}
+    for _,id in pairs(prices.aliases) do names[id]=true end
+    for id in ("magma portal trex gas yeti dragon"):gmatch("%S+") do names[id]=true end
+    function dock.reward.isFruit(line)
+        local stop=dock.reward.prefix(line)
+        if not stop then return false end
+        for _,word in ipairs({"intercambio","trade","gift","regalo","suelo","ground","recogid","picked up",
+            "raid","incursion","asalto","fabrica","factory","fragment","shard","skin","aspecto","permane","titulo","title",
+            "almacenamiento","storage","caramelo","candy","dulces","reliquia","relic","notifier"}) do
+            if line:find(word,1,true) then return false end
+        end
+        if line:find("%f[%a]fruit%f[%A]") or line:find("%f[%a]fruta%f[%A]") then return true end
+        local item=line:sub(stop+1):gsub("^[%s:%-]+",""):gsub("^una? ",""):gsub("^an? ","")
+        return names[prices.norm(item)]==true
+    end
+end
+function dock.reward.confirm(g,t)
+    local r=dock.reward
+    if r.pending and r.pending.g==g then r.pending=nil end
+    if g.rewardAt and t-g.rewardAt<60 or t<(g.lastSeen or 0)-2 then return end
+    if g.at and g.at>t+60 then return end
+    g.rewardAt=t
+    g.lastSeconds,g.lastSeen=nil,t
+    dock.roll.save(g,t+g.cycle,"Estimado")
+    if dock.clocks.notify then dock.clocks.notify("Zioles · "..g.id.." · "..duration(g.cycle),5) end
+end
+function dock.reward.notice(line,context,sent)
+    local r,t=dock.reward,sent or now()
+    local attempt=r.pending
+    if attempt and now()-attempt.t>20 then r.pending=nil attempt=nil end
+    if r.failed(line) then
+        if attempt and t>=attempt.t-1 and (not context or attempt.g==context) then r.pending=nil end
+        return
+    end
+    if not r.isFruit(line) then return end
+    local g
+    if line:find("festive gacha") or line:find("festive winter gacha") or line:find("gacha festivo") or line:find("gacha de invierno") then
+        g=dock.winter
+    elseif line:find("zioles") or line:find("blox fruit gacha") then
+        g=dock.roll
+    elseif context==dock.winter or context==dock.roll then
+        g=context
+    elseif attempt and t>=attempt.t-1 then
+        g=attempt.g
+    end
+    if not g or attempt and attempt.g~=g then return end
+    r.confirm(g,t)
+    return true
+end
 function dock.roll.clean(text)
-    return (text:gsub("<[bB][rR]%s*/?>"," "):gsub("<[^>]*>",""):gsub(" "," "):gsub(" "," "):gsub("​","")
+    -- El juego también usa ángulos para delimitar el nombre del objeto obtenido.
+    return (text:gsub("<[bB][rR]%s*/?>"," "):gsub("<([^<>]+)>",function(tag)
+        if not tag:find("[=/]") and #tag>2 and not ({font=true,stroke=true,uppercase=true,smallcaps=true})[tag:lower()] then return tag end
+        return ""
+    end):gsub(" "," "):gsub(" "," "):gsub("​","")
         :gsub("：",":"):gsub("Á","a"):gsub("É","e"):gsub("Í","i"):gsub("Ó","o"):gsub("Ú","u")
         :lower():gsub("á","a"):gsub("é","e"):gsub("í","i")
         :gsub("ó","o"):gsub("ú","u"):gsub("¡",""):gsub("%s+"," "):gsub("%s*:%s*",":")
@@ -1315,6 +1392,8 @@ function dock.roll.observe(title,context,sent)
     if not seconds then g=dock.winter seconds=dock.roll.parse(title,g,context) end
     if not seconds then return end
     local t=sent or now()
+    local pending=dock.reward.pending
+    if pending and pending.g==g and t>=pending.t-1 then dock.reward.pending=nil end
     if t<(g.lastSeen or 0) then return end
     if g.lastSeconds==seconds and t-(g.lastSeen or 0)<60 then g.lastSeen=t return true end
     if seconds==0 then
@@ -1404,6 +1483,8 @@ function dock.clocks.gift(t)
 end
 local function publicAnnouncement(title,sent)
     if type(title)~="string" or #title>600 then return end
+    local line=dock.roll.clean(title):gsub("^system%]?:?%s*",""):gsub("^sistema%]?:?%s*","")
+    if dock.reward.notice(line,nil,sent) then return end
     if title:find("%d") then dock.roll.observe(title,nil,sent) end
     dock.clocks.world(title,sent)
 end
@@ -1480,10 +1561,10 @@ do
     local function updateCandidate(o)
         local raw=o.ContentText
         if not raw or raw=="" then raw=o.Text end
-        if not raw or #raw>600 or #raw<3 or raw:match("^[%d%.,%s%$/%%]+$") then candidates[o]=nil return end
+        if not raw or #raw>600 or #raw<3 or raw~="250" and raw:match("^[%d%.,%s%$/%%]+$") then candidates[o]=nil return end
         local s=dock.roll.clean(raw)
         if s:find("zioles",1,true) or s:find("gacha",1,true) or s:find("fruta aleatori",1,true)
-            or s:find("random fruit",1,true)
+            or s:find("random fruit",1,true) or dock.reward.action(s) or dock.reward.prefix(s) or dock.reward.failed(s)
             or s:find("present") or s:find("regalos") or s:find("gift") or s:find("luna llena") or s:find("full moon")
             or s:find("fruit") and s:find("spawn") or s:find("fruta") and (s:find("aparec") or s:find("natural"))
             or s:find("complet") or s:find("realizad") or s:find("exitosa") or s:find("successful")
@@ -1558,6 +1639,31 @@ do
         end
     end
     local offers=setmetatable({},{__mode="k"})
+    local function trackAction(o,state,line,context,dialog)
+        state.choice=nil
+        local action=dock.reward.action(line)
+        if not action or (context~=dock.roll and context~=dock.winter) then return end
+        local button=o
+        while button and button~=gui and not button:IsA("TextButton") and not button:IsA("ImageButton") do
+            button=button.Parent
+        end
+        if not button or button==gui then return end
+        state.choice={action=action,context=context,dialog=dialog}
+        local signals=watched[o]
+        if signals.action then return end
+        signals.action=true
+        listen(button.Activated,function()
+            local entry=candidates[o]
+            local choice=entry and entry.choice
+            if not choice or not alive then return end
+            if choice.action=="cancel" then
+                offers[choice.dialog]=nil
+                dock.reward.pending=nil
+            else
+                dock.reward.pending={g=choice.context,t=now()}
+            end
+        end,signals)
+    end
     local function success(line,context,dialog)
         if type(context)~="table" or not dialog then return end
         if line:find("cancel") or line:find("insuficiente") or line:find("not enough") then
@@ -1593,7 +1699,7 @@ do
         for o,state in pairs(candidates) do
             local line=visibleBanner(o,true)
             state.line=line
-            if not line then state.read=nil state.context=nil
+            if not line then state.read=nil state.context=nil state.choice=nil
             else
                 local kind=marker(line,o) or worldHeader(line)
                 if kind then
@@ -1613,15 +1719,15 @@ do
             if line then
                 local context,dialog=matchContext(o,headers)
                 if state.read~=line or state.context~=context then
+                    local fresh=state.read~=line
                     state.read,state.context=line,context
+                    trackAction(o,state,line,context,dialog)
                     if type(context)=="string" and line:match("^%d") then
                         dock.clocks.world(context.." "..line)
+                    elseif fresh and o:IsA("TextLabel") and dock.reward.notice(line,context) then
+                        -- El aviso puede estar fuera del diálogo o llegar cuando ya se cerró.
                     elseif o:IsA("TextLabel") and success(line,context,dialog) then
-                        local t=now()
-                        if not context.at or context.at<=t+60 then
-                            context.lastSeconds,context.lastSeen=nil,t
-                            dock.roll.save(context,t+context.cycle,"Estimado")
-                        end
+                        dock.reward.confirm(context,now())
                     elseif type(context)=="string" or not line:find("%d") or not dock.roll.observe(line,context) then
                         dock.clocks.world(line)
                     end
@@ -2344,19 +2450,21 @@ do
     panel.toast.TextSize=12
     panel.toast.Visible=false
     outline(panel.toast)
+    function panel.notify(label,seconds)
+        if not alerts then return end
+        panel.untilAt=now()+seconds
+        put(panel.toast,label)
+        tint(panel.toast,mint)
+        panel.toast.Position=UDim2.new(.5,0,0,5)
+        panel.toast.Visible=true
+    end
     function panel.tick(t)
         if memory.dirty and not memory.queued and t>=(memory.retry or 0) then memory.flush() end
         for _,g in ipairs(panel.groups) do
             dock.roll.status(g,t)
             if g.armed and g.at and g.at<=t then
                 g.armed=false
-                if alerts then
-                    panel.untilAt=t+9
-                    put(panel.toast,"Zioles · "..g.id.." · Listo ≈")
-                    tint(panel.toast,mint)
-                    panel.toast.Position=UDim2.new(.5,0,0,5)
-                    panel.toast.Visible=true
-                end
+                panel.notify("Zioles · "..g.id.." · Listo ≈",9)
             end
         end
         if panel.toast.Visible and (not alerts or t>=(panel.untilAt or 0)) then panel.toast.Visible=false end
@@ -2413,7 +2521,7 @@ do
         end
         put(panel.caption,a) put(panel.hint,b)
         tint(panel.caption,src=="Sin datos" and sky or color)
-        return "Atlas 5.0 · "..memory.label.." · ≈ indica una estimación."
+        return "Atlas 5.1 · "..memory.label.." · ≈ indica una estimación."
     end
 end
 dock.screens={dock.home,function(t) return mapPage(false,t,true) end,dock.moonPage,dock.eventsPage,dock.shopPage,function(t) return mapPage(true,t,true) end,prices.view,dock.clocks.view}
