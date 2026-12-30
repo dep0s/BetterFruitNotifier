@@ -1,4 +1,4 @@
--- Fruit Atlas 5.2 • Navegante para el asiento del conductor y guía de rumbo.
+-- Fruit Atlas 5.3 • Apagado completo, rendimiento y navegación.
 -- En Studio usa un LocalScript en StarterPlayerScripts y una copia como Script
 -- en ServerScriptService con HTTP habilitado para compartir la consulta web.
 local cfg = {radius=1500, maxPins=12, normal=0.5, eco=1.5,
@@ -194,8 +194,8 @@ local memory={label="Solo sesión",data={},seq=0,dirty=false}
 local function cleanup()
     if not alive then return end
     alive=false
-    if memory.flush then memory.flush() end
     clear(links) clear(fruitLinks) clear(eventLinks) clear(zoneLinks)
+    if memory.flush then pcall(memory.flush) end
 end
 listen(screen.Destroying,cleanup)
 local function now() return workspace:GetServerTimeNow() end
@@ -631,7 +631,7 @@ local function endIndex()
     stack,addQueue,candidates={}, {},{}
     first,last,indexStarted,scanning=1,0,false,false
 end
-listen(screen.Destroying,endIndex)
+table.insert(links,{Disconnect=endIndex})
 -- Consolidar el mismo objeto antes de calcular el total y crear etiquetas.
 
 local function uniqueGifts(found)
@@ -818,6 +818,16 @@ fold.AnchorPoint=Vector2.new(1,0)
 fold.TextSize=13
 outline(fold)
 local barScale=new("UIScale",bar)
+dock.off=button(screen,0,0,112,30,"Apagar Atlas",hex("832E43"))
+dock.off.AnchorPoint=Vector2.new(1,0)
+dock.off.Position=UDim2.new(1,-108,0,5)
+dock.off.TextSize=12
+listen(dock.off.Activated,function()
+    if not alive then return end
+    screen.Enabled=false
+    cleanup()
+    screen:Destroy()
+end)
 for pos,i in ipairs({1,2,4,6,5,3,7,8,9}) do
     local wide=layers[i]~=nil
     local y=(pos-1)*42
@@ -1074,9 +1084,9 @@ local function updatePriority()
         priorityLink:Disconnect() priorityLink=nil
     end
 end
-listen(screen.Destroying,function()
+table.insert(links,{Disconnect=function()
     if priorityLink then priorityLink:Disconnect() priorityLink=nil end
-end)
+end})
 local function clearPins()
     updatePriority()
     for i=shown+1,#pinPool do
@@ -1562,6 +1572,8 @@ do
     local function updateCandidate(o)
         local raw=o.ContentText
         if not raw or raw=="" then raw=o.Text end
+        if watched[o].lastText==raw then return end
+        watched[o].lastText=raw
         if dock.nav.index then dock.nav.index(o,raw) end
         if not raw or #raw>600 or #raw<3 or raw~="250" and raw:match("^[%d%.,%s%$/%%]+$") then candidates[o]=nil return end
         local s=dock.roll.clean(raw)
@@ -1800,8 +1812,22 @@ end
 -- Lectura por zonas, sin recorrer todas las etiquetas ni el mapa.
 local elapsed=0
 local longFrames,maxDt=0,0
+dock.perf={dt=0,frames=0,worst=0,line="Midiendo rendimiento…"}
+function dock.perf.tick(dt)
+    local p=dock.perf
+    p.dt+=dt
+    p.frames+=1
+    p.worst=math.max(p.worst,dt)
+    if p.dt<1 then return end
+    local ok,latency=pcall(function() return player:GetNetworkPing() end)
+    local net=ok and type(latency)=="number" and latency>0 and math.floor(latency*1000+.5).." ms" or "s/d"
+    p.line=string.format("%d FPS  ·  Ping %s  ·  Máx. %d ms/cuadro",math.floor(p.frames/p.dt+.5),net,math.floor(p.worst*1000+.5))
+    p.dt,p.frames,p.worst=0,0,0
+end
 listen(game:GetService("RunService").Heartbeat,function(dt)
-    if layers[6] or page==6 then
+    if not alive then return end
+    if page==1 and open and not dock.folded then dock.perf.tick(dt) end
+    if layers[6] or page==6 and not dock.folded then
         if dt>=.120 then longFrames=longFrames+1 end
         maxDt=math.max(maxDt,dt)
     end
@@ -2268,7 +2294,7 @@ function dock.home(t)
     end
     hero(nextKey and names[nextKey] or "Agenda del servidor",nextKey and "Próximo horario publicado" or "Aún no hay fechas confirmadas",
         nextKey and duration(left-t) or "—",verified.." horarios vigentes",nextKey and mint or dim)
-    return "Servidor = fecha publicada  ·  Estimado = ciclo calculado  ·  Manual = tu referencia"
+    return dock.perf.line.."\nServidor = dato publicado · Estimado = ciclo calculado"
 end
 
 prices.category=1
@@ -2524,7 +2550,7 @@ do
         end
         put(panel.caption,a) put(panel.hint,b)
         tint(panel.caption,src=="Sin datos" and sky or color)
-        return "Atlas 5.2 · "..memory.label.." · ≈ indica una estimación."
+        return "Atlas 5.3 · "..memory.label.." · ≈ indica una estimación."
     end
 end
 dock.screens={dock.home,function(t) return mapPage(false,t,true) end,dock.moonPage,dock.eventsPage,dock.shopPage,function(t) return mapPage(true,t,true) end,prices.view,dock.clocks.view}
@@ -2536,7 +2562,7 @@ regional.badge.Visible=false
 outline(regional.badge)
 local function paint()
     local t=now()
-    if indexStarted and not layers[6] and page~=6 then endIndex() end
+    if indexStarted and not layers[6] and (page~=6 or dock.folded) then endIndex() end
     shown,used=0,0
     for i,b in ipairs(tabs) do
         local isLayer=layers[i]~=nil
@@ -2549,8 +2575,8 @@ local function paint()
             if not layers[i] then put(b,tabNames[i]) end
         end
     end
-    if layers[2] and page~=2 then mapPage(false,t,false) end
-    if layers[6] and page~=6 then mapPage(true,t,false) end
+    if layers[2] and (page~=2 or dock.folded) then mapPage(false,t,false) end
+    if layers[6] and (page~=6 or dock.folded) then mapPage(true,t,false) end
     lunarBadge.Visible=pinned and not dock.clocks.pinned and (not open or dock.folded)
     if lunarBadge.Visible then
         local value,src=lunar(t)
@@ -2567,7 +2593,7 @@ local function paint()
     end
     dock.clocks.paint(t)
     if dock.nav.controls then dock.nav.controls.Visible=page==9 end
-    if not open then clearPins() return end
+    if not open or dock.folded then clearPins() return end
     list.Visible=page~=8 and page~=9
     block.Visible=page~=7
     prices.panel.Visible=page==7
@@ -2606,7 +2632,7 @@ local function paint()
     tint(footer,noticeUntil>t and mint or dim)
 end
 dock.running=false
-function dock.activeUI() return alive and (open or pinned or regional.pinned or dock.clocks.pinned or layers[2] or layers[6]) end
+function dock.activeUI() return alive and (open and not dock.folded or pinned or regional.pinned or dock.clocks.pinned or layers[2] or layers[6]) end
 local function refresh()
     if not alive then return end
     local ok,err=pcall(paint)
@@ -2650,6 +2676,7 @@ function dock.foldMenu(hidden)
     if hidden and page==7 and prices.search:IsFocused() then prices.search:ReleaseFocus() end
     dock.folded=hidden
     bar.Visible=not hidden
+    dock.off.Visible=not hidden
     window.Visible=open and not hidden
     put(fold,hidden and "‹  Atlas" or "Atlas  ›")
     fold.BackgroundColor3=hidden and (layers[2] or layers[6] or pinned or regional.pinned or dock.clocks.pinned or dock.nav.running) and hex("275453") or bg
@@ -2801,19 +2828,20 @@ function dock.nav.install()
         end
     end
     listen(screen:GetPropertyChangedSignal("AbsoluteSize"),dash)
-    local function station()
+    local function station(allowGuide)
         local char=player.Character
         local h=char and char:FindFirstChildOfClass("Humanoid")
         if not h or h.Health<=0 then return end
-        local seat=h and h.SeatPart
-        if not seat and n.manual then
+        local seat=h.SeatPart
+        if seat and seat.Parent and seat:IsDescendantOf(workspace)
+            and (seat:IsA("VehicleSeat") or seat:IsA("Seat")) and seat.Occupant==h then
+            return seat,h
+        end
+        if allowGuide then
             -- Guía a pie o en barcos con timón propio: solo se muestra el rumbo.
             local root=char:FindFirstChild("HumanoidRootPart")
             if root then return root,h end
         end
-        if not seat or not seat.Parent or not seat:IsDescendantOf(workspace) then return end
-        if not (seat:IsA("VehicleSeat") or seat:IsA("Seat")) or seat.Occupant~=h then return end
-        return seat,h
     end
     -- Solo se leen rótulos visibles. No se recorren objetos de Workspace.
     function n.index(o,raw)
@@ -2872,6 +2900,13 @@ function dock.nav.install()
         n.zone,n.hp=zone,ratio
         return found
     end
+    local function preview()
+        local seat,h=station(false)
+        sense(seat)
+        -- La barra de vida da contexto, nunca permiso para controlar un vehículo.
+        if not seat and (n.hp or n.manual) then seat,h=station(true) end
+        return seat,h
+    end
     local function distance(a,b)
         return math.sqrt((a.X-b.X)^2+(a.Z-b.Z)^2)
     end
@@ -2912,7 +2947,7 @@ function dock.nav.install()
     end
     function n.mark()
         if n.running then return end
-        local seat=station()
+        local seat=preview()
         if not seat then message("Siéntate en el timón para fijar el punto de regreso.") return end
         n.base=seat.Position
         message("Punto de regreso guardado en esta partida.")
@@ -2987,7 +3022,7 @@ function dock.nav.install()
         n.evade=nil
     end
     local function step()
-        local seat,h=station()
+        local seat,h=station(n.guide)
         if not alive or not screen.Parent or seat~=n.seat or h~=n.human then n.stop("Sin timón") return end
         local t=now()
         if t>=n.nextPlan then
@@ -3010,7 +3045,9 @@ function dock.nav.install()
             if not aim then n.stop(dist) return end
             local err=wrap(aim-heading)
             if n.mode==1 and math.abs(err)>2.95 and n.prefer then err=math.abs(err)*n.prefer end
-            local detour,why=avoid(p,heading,t)
+            local detour,why
+            -- Sin referencia del casco, la propia cubierta puede bloquear las sondas.
+            if not n.avatarGuide then detour,why=avoid(p,heading,t) end
             if why then n.stop(why) return end
             if detour then err=detour*1.1 end
             if not n.guide and math.abs(err)>.85 then
@@ -3033,13 +3070,9 @@ function dock.nav.install()
     end
     function n.toggle()
         if n.running then n.stop("Control manual") return end
-        local seat,h=station()
+        local seat,h=preview()
         if not seat then message("Siéntate en el timón antes de iniciar.") return end
         if n.mode==5 and not n.base then message("Primero fija el punto de regreso.") return end
-        if not n.manual and not seat:IsA("VehicleSeat") then
-            message("Este asiento requiere Guía. Cambia Piloto por Guía.")
-            return
-        end
         if not run.PreSimulation then message("Navegación no disponible en este cliente.") return end
         local params=RaycastParams.new()
         params.FilterType=Enum.RaycastFilterType.Exclude
@@ -3048,7 +3081,8 @@ function dock.nav.install()
         params.IgnoreWater=true
         params.RespectCanCollide=true
         n.params=params
-        n.guide=n.manual
+        n.guide=n.manual or not seat:IsA("VehicleSeat") or n.guideOffered
+        n.avatarGuide=seat.Name=="HumanoidRootPart"
         n.start=seat.Position
         n.base=n.base or n.start
         n.course=bearing(seat.CFrame.LookVector)
@@ -3109,6 +3143,11 @@ function dock.nav.install()
     adjust(levelBtn,"level",#levelNames)
     listen(driverBtn.Activated,function()
         if n.running then n.stop("Control manual") return end
+        if not n.manual and n.guideOffered then
+            message("Piloto sin acceso al timón. La guía solo indica el rumbo.")
+            refresh()
+            return
+        end
         n.manual=not n.manual
         noticeUntil=0
         refresh()
@@ -3118,7 +3157,7 @@ function dock.nav.install()
     listen(keys.InputBegan,function(input)
         if not n.running then return end
         local code=input.KeyCode and input.KeyCode.Name
-        if code=="X" or code=="Escape" or code=="Space" or (not n.guide and directions[code]) then
+        if code=="X" or code=="Z" or code=="C" or code=="V" or code=="F" or code=="Escape" or code=="Space" or (not n.guide and directions[code]) then
             n.stop("Control manual")
         end
     end)
@@ -3133,14 +3172,16 @@ function dock.nav.install()
         listen(keys.WindowFocusReleased,function() if n.running then n.stop("Ventana en pausa") end end)
     end
     dock.screens[9]=function()
-        local seat=station()
-        if not n.running then sense(seat) end
-        local hp=n.hp and math.floor(100*n.hp+.5).." %" or "s/d"
+        local seat=n.running and n.seat or preview()
+        local limited=seat and not seat:IsA("VehicleSeat")
+        if not n.running then n.guideOffered=limited==true end
+        local guide=n.running and n.guide or not n.running and (limited or n.manual)
+        local hp=n.hp and math.floor(100*n.hp).." %" or "s/d"
         local zone=n.zone and tostring(n.zone) or "s/d"
-        local state=n.running and n.state or not seat and "Sin timón" or seat:IsA("VehicleSeat") and "En espera" or "Solo guía"
+        local state=n.running and n.state or not seat and "Sin timón" or limited and n.hp and "Barco · Solo guía" or guide and "Solo guía" or "Piloto disponible"
         local base=n.base and seat and math.floor(distance(n.base,seat.Position)).." st" or "Sin fijar"
         hero(state,"Peligro "..zone.."   ·   Casco "..hp,n.running and n.hint or base,n.running and (n.guide and "Guía" or "Piloto") or "Base",n.hp and n.hp<=.30 and red or sky)
-        actions(n.running and "Detener  ·  X" or "Iniciar",n.running and "Control manual" or "Fijar base")
+        actions(n.running and "Detener  ·  X" or guide and "Iniciar guía" or "Iniciar piloto",n.running and "Control manual" or "Fijar base")
         put(modeBtn,"Ruta · "..modes[n.mode])
         local count=targetCount()
         put(targetBtn,"Objetivos "..count.."/3 · "..(count==3 and "Quitar todos" or "Marcar todos"))
@@ -3151,8 +3192,8 @@ function dock.nav.install()
         end
         put(rangeBtn,tostring(ranges[n.range]).." studs")
         put(levelBtn,n.mode==4 and levelNames[n.level] or "Elegir zona")
-        put(driverBtn,n.manual and "Guía" or "Piloto")
-        tint(driverBtn,n.manual and gold or mint)
+        put(driverBtn,guide and "Guía" or "Piloto")
+        tint(driverBtn,guide and gold or mint)
         tint(levelBtn,n.mode==4 and sky or dim)
         local caption=n.mode==4 and (n.zone and "Al llegar al peligro elegido, gira en círculo." or "Sin nivel visible · avance limitado al tramo elegido.")
             or n.mode==2 and "Radio "..math.floor(ranges[n.range]*.4).." st · Centro a estribor."
@@ -3160,9 +3201,11 @@ function dock.nav.install()
             or n.mode==1 and "Ida y vuelta desde tu posición y rumbo iniciales."
             or "Avanza hasta el límite elegido y suelta el timón."
         if n.running then
+            if n.avatarGuide then return "Tú conduces. Rumbo según tu personaje.\nSin detección de obstáculos. X para salir." end
             if n.guide then return "Guía visual · Tú conduces. Pulsa X para terminar." end
             return (n.hp and "Corte al 30 % del casco." or "Casco sin lectura.").." X para parar.\n"..caption
         end
+        if limited and n.hp then return "Barco detectado. Atlas no puede controlar el timón.\nLa guía indica el rumbo y tú conduces." end
         return n.reason.."\n"..caption
     end
 end
