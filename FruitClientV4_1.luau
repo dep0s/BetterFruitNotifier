@@ -1,4 +1,4 @@
--- Fruit Atlas 4.8 • Relojes de Zioles, luna, frutas y evento de regalos.
+-- Fruit Atlas 4.9 • Avisos automáticos de Zioles para ambos giros.
 -- En Studio usa un LocalScript en StarterPlayerScripts y una copia como Script
 -- en ServerScriptService con HTTP habilitado para compartir la consulta web.
 local cfg = {radius=1500, maxPins=12, normal=0.5, eco=1.5,
@@ -1066,31 +1066,50 @@ local announcements={}
 dock.roll={cycle=7200,id="Normal",key="NextGachaTime"}
 dock.winter={cycle=3600,id="Festivo",key="NextFestiveGachaTime"}
 dock.clocks={selected=dock.roll,pinned=false}
-function dock.roll.parse(text,g)
+function dock.roll.clean(text)
+    return (text:gsub("<[^>]*>",""):lower():gsub("á","a"):gsub("é","e"):gsub("í","i")
+        :gsub("ó","o"):gsub("ú","u"):gsub("¡",""):gsub("%s+"," "):gsub("%s*:%s*",":")
+        :gsub("^[%s%[]+",""):gsub("[%s%].!]+$",""))
+end
+function dock.roll.parse(text,g,context)
     g=g or dock.roll
-    local s=text:lower():gsub("á","a"):gsub("é","e"):gsub("í","i"):gsub("%s+"," ")
-    if #s>360 or s:find("spooky") or s:find("evento")
-        or s:find("cada ") or s:find("every ") then return end
-    local winter=s:find("festiv") or s:find("navid") or s:find("comprar otra tirada") or s:find("buy another roll")
-    if (winter~=nil)~=(g==dock.winter) then return end
-    if not (winter or s:find("zioles") or s:find("gacha") or s:find("fruta aleatori") or s:find("random fruit")) then return end
+    local s=dock.roll.clean(text)
+    if #s>360 or s:find("spooky") or s:find("magnet gacha") or s:find("cada ") or s:find("every ") then return end
+    local winter=s:find("festiv") or s:find("navid") or s:find("winter gacha")
+    local normal=s:find("fruta aleatori") or s:find("random fruit") or s:find("comprar otra fruta")
+        or s:find("buy another fruit") or s:find("buy a new fruit") or s:find("comprar una fruta")
+        or s:find("comprar una nueva fruta") or s:find("comprar otra blox fruit")
+    local kind
+    if winter then kind=dock.winter
+    elseif normal or s:find("gacha normal") then kind=dock.roll
+    elseif s:find("comprar otra tirada") or s:find("buy another roll") then kind=dock.winter
+    elseif context then kind=context
+    elseif s:find("zioles") or s:find("gacha disponible en") or s:find("gacha available in") then kind=dock.roll end
+    if kind~=g then return end
     local part
     for _,phrase in ipairs({"vuelve en ","regresa en ","vuelve dentro de ","disponible en ","espera ","esperar ",
-        "faltan ","te quedan ","come back in ","available in ","wait ","try again in "}) do
+        "faltan ","te queda ","te quedan ","regresa dentro de ","intentalo de nuevo en ","puedes volver en ",
+        "come back in ","available in ","wait ","try again in ","return in ","cooldown:","tiempo restante:",
+        "esperar:","espera:","espera de ","wait:","wait for ","waiting time:","tiempo de espera:",
+        "next roll in ","proximo giro en ","otra fruta en ","another fruit in "}) do
         local pos=s:find(phrase,1,true)
         if pos then part=s:sub(pos+#phrase) break end
     end
+    if not part and context and s:match("^%d%d?:%d%d") then part=s end
     if not part then return end
-    local h,m,sec=part:match("(%d+):(%d%d):(%d%d)")
+    part=part:gsub("^for ",""):gsub("^otros? ",""):gsub("^another ",""):gsub("^aproximadamente ",""):gsub("^about ","")
+    local h,m,sec=part:match("^(%d%d?):(%d%d):(%d%d)%f[%D]")
     if h then
-        if tonumber(m)>=60 or tonumber(sec)>=60 then return end
+        if tonumber(m)>=60 or tonumber(sec)>=60 or part:find(":%d%d:%d%d:") then return end
     elseif part:find(":",1,true) then
         h,m=part:match("^(%d%d?):(%d%d)%f[%D]")
         if not h or tonumber(m)>=60 or part:find(":%d+:") then return end
     else
-        h=part:match("(%d+)%s*h")
-        m=part:match("(%d+)%s*m")
-        sec=part:match("(%d+)%s*s")
+        if not part:find("^%d") then return end
+        h=part:match("(%d+)%s*ho") or part:match("(%d+)%s*h%f[%A]")
+        m=part:match("(%d+)%s*min") or part:match("(%d+)%s*m%f[%A]")
+        sec=part:match("(%d+)%s*se[gc]") or part:match("(%d+)%s*s%f[%A]")
+        if h and tonumber(m or 0)>=60 or (h or m) and tonumber(sec or 0)>=60 then return end
     end
     local seconds=(tonumber(h) or 0)*3600+(tonumber(m) or 0)*60+(tonumber(sec) or 0)
     if seconds>0 and seconds<=g.cycle then return seconds end
@@ -1108,8 +1127,9 @@ function dock.roll.save(g,stamp,source)
 end
 for _,g in ipairs({dock.roll,dock.winter}) do
     local stamp=gui:GetAttribute("Atlas"..g.id.."RollAt")
-    if valid(stamp) and math.abs(stamp-now())<=g.cycle then
-        dock.roll.save(g,stamp,gui:GetAttribute("Atlas"..g.id.."RollSource") or "Estimado")
+    local source=gui:GetAttribute("Atlas"..g.id.."RollSource")
+    if source~="Manual" and valid(stamp) and math.abs(stamp-now())<=g.cycle then
+        dock.roll.save(g,stamp,source=="Servidor" and "Estimado" or source or "Estimado")
     end
 end
 function dock.roll.status(g,t)
@@ -1118,21 +1138,25 @@ function dock.roll.status(g,t)
         if g.at~=stamp or g.source~="Servidor" then dock.roll.save(g,stamp,"Servidor") end
     elseif stamp and (not g.at or g.at<=stamp) then
         return "Disponible","Servidor",mint
+    elseif not stamp and g.source=="Servidor" then
+        g.source="Estimado"
     end
     if not g.at then return "Sin horario","Sin datos",dim end
     if g.at<=t then return "Verificar",g.source,gold end
     return duration(g.at-t),g.source,colorOf(g.source)
 end
-function dock.roll.observe(title)
+function dock.roll.observe(title,context)
     local g=dock.roll
-    local seconds=dock.roll.parse(title)
-    if not seconds then g=dock.winter seconds=dock.roll.parse(title,g) end
+    local seconds=dock.roll.parse(title,g,context)
+    if not seconds then g=dock.winter seconds=dock.roll.parse(title,g,context) end
     if not seconds then return end
     local t=now()
-    if g.lastSeconds==seconds and t-(g.lastSeen or 0)<4 then g.lastSeen=t return end
+    if g.lastSeconds==seconds and t-(g.lastSeen or 0)<60 then g.lastSeen=t return true end
     g.lastSeconds,g.lastSeen=seconds,t
     if g==dock.roll then announcements.gachaMinutes=seconds/60 end
+    if g.source=="Aviso ≈" and g.at and math.abs(g.at-t-seconds)<4 then return true end
     dock.roll.save(g,t+seconds,"Aviso ≈")
+    return true
 end
 function dock.clocks.world(title)
     local raw=title:lower():gsub("ó","o"):gsub("á","a"):gsub("é","e"):gsub("¡",""):gsub("%s+"," ")
@@ -1195,24 +1219,31 @@ local function publicAnnouncement(title)
 end
 
 local function visibleBanner(o,dialog)
-    if not o:IsA("TextLabel") or o.TextTransparency>=.95 or o:IsDescendantOf(screen) then return end
+    if not (o:IsA("TextLabel") or dialog and o:IsA("TextButton")) or o.TextTransparency>=.95 or o:IsDescendantOf(screen) then return end
     local v=o
     local named=false
     while v and v~=gui do
         if v:IsA("GuiObject") and not v.Visible then return end
         if v:IsA("ScreenGui") and not v.Enabled then return end
+        if v:IsA("CanvasGroup") and v.GroupTransparency>=.95 then return end
         local key=v.Name:lower():gsub("[%s_]","")
         if key:find("chat",1,true) or key:find("quest",1,true) then return end
         if titleNames[key] then named=true end
         v=v.Parent
     end
+    if v~=gui then return end
+    if dialog then
+        if o.MaxVisibleGraphemes==0 then return end
+        local pos,size=o.AbsolutePosition,o.AbsoluteSize
+        if pos and size and (size.X<=0 or size.Y<=0 or pos.X+size.X<=0 or pos.Y+size.Y<=0
+            or pos.X>=screen.AbsoluteSize.X or pos.Y>=screen.AbsoluteSize.Y) then return end
+        local line=o.ContentText or o.Text
+        if line and #line<=360 and #line>=3 then return dock.roll.clean(line) end
+        return
+    end
     local title=cleanPlace(o.ContentText)
     local raw=cleanPlace(o.Text)
     if title=="" then title=raw end
-    if dialog then
-        if #title<=360 and #title>=5 then return title end
-        return
-    end
     if #title>=14 and #title<=230 and regional.announce(title,"Pantalla") then return end
     if #title<=230 and #title>=8 then publicAnnouncement(title) end
     if #title<2 or #title>64 or title:find("[%d:]") then return end
@@ -1220,30 +1251,114 @@ local function visibleBanner(o,dialog)
     if title:lower()=="sea" or title:lower()=="mar" or title:lower()=="the sea" or title:lower()=="zona segura" then return end
     if bracket or named or known[title:lower()] or known[raw:lower()] then return title,known[title:lower()] or known[raw:lower()] end
 end
--- Las dos zonas corresponden al diálogo y al mensaje de espera del evento.
--- Solo se leen textos visibles. No se pulsan botones ni se envían compras.
-function dock.clocks.sample(w,h)
-    if w<=0 or h<=0 then return end
-    local seen,lines={},{}
-    local speaker=false
-    for _,pos in ipairs({{.185,.40},{.185,.44},{.24,.55},{.46,.60},{.50,.949},{.50,.974}}) do
-        for _,o in ipairs(gui:GetGuiObjectsAtPosition(math.floor(w*pos[1]),math.floor(h*pos[2]))) do
-            if not seen[o] then
-                seen[o]=true
-                local line=visibleBanner(o,true)
-                if line then
-                    if line:lower()=="zioles" then speaker=true end
-                    if line:find("%d") then table.insert(lines,{line,pos[2]<.8}) end
+-- Una sola lectura inicial. Después, solo los cambios de texto y los avisos
+-- candidatos. No se consulta el mapa ni se hace una petición al servidor.
+do
+    local watched,candidates={},{}
+    local function remove(o)
+        if watched[o] then clear(watched[o]) watched[o]=nil end
+        candidates[o]=nil
+    end
+    local function updateCandidate(o)
+        local raw=o.ContentText or o.Text
+        if not raw or #raw>420 then candidates[o]=nil return end
+        local s=raw:lower()
+        if s:find("zioles",1,true) or s:find("gacha",1,true) or s:find("fruta aleatori",1,true)
+            or s:find("random fruit",1,true)
+            or s:find("giro completado",1,true) or s:find("roll complete",1,true)
+            or s:find("%d") and (s:find("esper") or s:find("wait") or s:find("regresa") or s:find("vuelve")
+            or s:find("disponible") or s:find("come back") or s:find("return in") or s:find("try again")
+            or s:find("available in") or s:find("another fruit") or s:find("otra fruta") or s:find("te queda")
+            or s:find("faltan") or s:find("minuto") or s:find("%d:%d%d")) then
+            candidates[o]=candidates[o] or {}
+            dock.clocks.dirty=true
+        else candidates[o]=nil end
+    end
+    local function watch(o)
+        if watched[o] or not (o:IsA("TextLabel") or o:IsA("TextButton")) then return end
+        local v=o
+        while v and v~=gui do
+            local name=v.Name:lower()
+            if v==screen or name:find("chat",1,true) or name:find("quest",1,true) then return end
+            v=v.Parent
+        end
+        if v~=gui then return end
+        local signals={}
+        watched[o]=signals
+        local function changed()
+            if alive and watched[o] then updateCandidate(o) end
+        end
+        listen(o:GetPropertyChangedSignal("ContentText"),changed,signals)
+        listen(o:GetPropertyChangedSignal("Text"),changed,signals)
+        updateCandidate(o)
+    end
+    local function scope(o)
+        local p=o.Parent
+        if not p or p==gui or p:IsA("ScreenGui") then return end
+        return p
+    end
+    local function marker(line)
+        if line=="zioles" or line=="zioles:" or line=="blox fruit gacha" or line=="fruta blox gacha" then return dock.roll end
+        if line=="festive winter gacha" or line=="gacha festivo de invierno" then return dock.winter end
+    end
+    local function matchContext(o,headers)
+        local p=scope(o)
+        for _=1,3 do
+            if not p then break end
+            if headers[p] then return headers[p] end
+            p=scope(p)
+        end
+    end
+    local function success(line,context)
+        if not context then return end
+        if context==dock.roll then
+            return line=="has comprado una fruta aleatoria" or line=="compraste una fruta aleatoria"
+                or line=="you bought a random fruit" or line=="you purchased a random fruit"
+        end
+        return line=="giro completado" or line=="roll complete" or line=="roll completed"
+    end
+    function dock.clocks.sample()
+        if not next(candidates) then return end
+        local headers={}
+        for o,state in pairs(candidates) do
+            local line=visibleBanner(o,true)
+            state.line=line
+            if not line then state.read=nil state.context=nil
+            else
+                local kind=marker(line)
+                if kind then
+                    local parent=scope(o)
+                    if parent then
+                        headers[parent]=kind
+                        local outer=scope(parent)
+                        if outer and (outer.Name:lower():find("dialog") or outer.Name:lower():find("gacha")) then headers[outer]=kind end
+                    end
+                end
+            end
+        end
+        for o,state in pairs(candidates) do
+            local line=state.line
+            if line then
+                local context=matchContext(o,headers)
+                if state.read~=line or state.context~=context then
+                    state.read,state.context=line,context
+                    if line:find("%d") then
+                        if not dock.roll.observe(line,context) then dock.clocks.world(line) end
+                    elseif success(line,context) and (not context.at or context.at<=now()) then
+                        dock.roll.save(context,now()+context.cycle,"Estimado")
+                    end
                 end
             end
         end
     end
-    for _,item in ipairs(lines) do
-        local line=item[1]
-        if item[2] and speaker then line="Zioles "..line end
-        if line:find(":",1,true) or line:lower():find("min") or line:lower():find("ho") then
-            publicAnnouncement(line)
-        end
+    function dock.clocks.connect()
+        listen(gui.DescendantAdded,watch)
+        listen(gui.DescendantRemoving,remove)
+        table.insert(links,{Disconnect=function()
+            for o in pairs(watched) do remove(o) end
+        end})
+        for _,o in ipairs(gui:GetDescendants()) do watch(o) end
+        dock.clocks.sample()
     end
 end
 local function recordVisit(name,p,n)
@@ -1304,11 +1419,15 @@ listen(game:GetService("RunService").Heartbeat,function(dt)
         maxDt=math.max(maxDt,dt)
     end
     elapsed=elapsed+dt
+    if elapsed>=.6 or (dock.clocks.dirty and now()>=(dock.clocks.nextRead or 0)) then
+        dock.clocks.dirty=false
+        dock.clocks.nextRead=now()+.10
+        dock.clocks.sample()
+    end
     if elapsed<.6 then return end
     elapsed=0
     if not screen.Parent then cleanup() return end
     sampleBanner(now())
-    dock.clocks.sample(screen.AbsoluteSize.X,screen.AbsoluteSize.Y)
     if dock.clocks.tick then dock.clocks.tick(now()) end
 end)
 local function locate(obj,p)
@@ -1930,12 +2049,9 @@ do
         g.tab=button(panel.controls,(i-1)*184,0,178,32,g.id)
         g.tab.TextSize=12
     end
-    panel.input=round(new("TextBox",panel.controls,{Position=px(0,40),Size=px(173,36),
-        BackgroundColor3=card,BorderSizePixel=0,TextColor3=ink,PlaceholderColor3=dim,
-        PlaceholderText="Min restantes o 0:50",Text="",Font=normal,TextSize=12,ClearTextOnFocus=false}),8)
-    panel.apply=button(panel.controls,184,40,104,36,"Ajustar")
-    panel.reset=button(panel.controls,295,40,67,36,"Borrar")
-    panel.apply.TextSize=12 panel.reset.TextSize=12
+    local state=frame(panel.controls,0,39,362,51,card,9)
+    panel.caption=text(state,10,3,342,20,"",13,mint,bold)
+    panel.hint=text(state,10,24,342,23,"",11,dim)
     panel.board=button(screen,0,0,254,123,"",bg)
     panel.board.AnchorPoint=Vector2.new(.5,0)
     panel.board.Visible=false
@@ -1994,14 +2110,22 @@ do
         end
         local value,src,color=dock.roll.status(selected,t)
         hero("Giro "..selected.id:lower(),selected==dock.winter and "1 h · 250 dulces" or "2 h · Fruta aleatoria",value,src,color)
-        local lock=(dock.roll.server(selected) or 0)>t
-        panel.reset.Visible=not lock
-        panel.apply.Visible=not lock
-        panel.input.Visible=not lock
-        actions(not lock and "Acabo de girar" or nil,panel.pinned and "Quitar 5 relojes" or "Fijar 5 relojes")
-        if lock then return "Tiempo publicado para tu personaje. No requiere ajustes." end
-        if value=="Verificar" then return "Terminó el tiempo estimado. Confirma la disponibilidad con Zioles." end
-        return "«Acabo de girar» inicia el reloj. Ajustar acepta minutos u horas:minutos. No compra."
+        actions(nil,panel.pinned and "Quitar 5 relojes" or "Fijar 5 relojes")
+        local a,b
+        if src=="Servidor" then
+            a,b="Hora personal del servidor","Sincronización automática del giro "..selected.id:lower().."."
+        elseif not selected.at then
+            a,b="Esperando un aviso de Zioles","El saludo y el precio no indican cuánto falta."
+        elseif value=="Verificar" then
+            a,b="Tiempo estimado cumplido","Zioles debe confirmar si ya puedes girar."
+        elseif src=="Aviso ≈" then
+            a,b="Tiempo leído en pantalla","Si el aviso solo indica minutos, el final es aproximado."
+        else
+            a,b="Giro detectado · estimación","El próximo aviso ajustará la cuenta regresiva."
+        end
+        put(panel.caption,a) put(panel.hint,b)
+        tint(panel.caption,src=="Sin datos" and sky or color)
+        return "Detección automática incluso con el menú cerrado. Los dos giros se registran por separado."
     end
 end
 dock.screens={dock.home,function(t) return mapPage(false,t,true) end,dock.moonPage,dock.eventsPage,dock.shopPage,function(t) return mapPage(true,t,true) end,prices.view,dock.clocks.view}
@@ -2107,7 +2231,6 @@ local function update()
 end
 local function choose(n)
     picking=false
-    if page==8 and dock.clocks.input:IsFocused() then dock.clocks.input:ReleaseFocus() end
     page=page==n and 0 or n
     resize()
     open=page~=0
@@ -2125,7 +2248,6 @@ function dock.switchLayer(i)
 end
 function dock.foldMenu(hidden)
     if hidden and page==7 and prices.search:IsFocused() then prices.search:ReleaseFocus() end
-    if hidden and page==8 and dock.clocks.input:IsFocused() then dock.clocks.input:ReleaseFocus() end
     dock.folded=hidden
     bar.Visible=not hidden
     window.Visible=open and not hidden
@@ -2146,34 +2268,10 @@ do
     for _,g in ipairs(p.groups) do
         listen(g.tab.Activated,function()
             p.selected=g
-            p.input.Text=""
             noticeUntil=0
             refresh()
         end)
     end
-    listen(p.apply.Activated,function()
-        local g=p.selected
-        if page~=8 or (dock.roll.server(g) or 0)>now() then return end
-        local raw=p.input.Text:match("^%s*(.-)%s*$")
-        local h,m=raw:match("^(%d%d?):(%d%d)$")
-        local mins=tonumber(raw:match("^(%d+)$"))
-        if h and tonumber(m)<60 then mins=tonumber(h)*60+tonumber(m) end
-        if not mins or mins<1 or mins>g.cycle/60 then
-            message("Usa de 1 a "..(g.cycle/60).." minutos o el formato H:MM.")
-        else
-            dock.roll.save(g,now()+mins*60,"Manual")
-            p.input.Text=""
-            message("Tiempo restante ajustado · "..g.id)
-        end
-        refresh()
-    end)
-    listen(p.reset.Activated,function()
-        if page~=8 or (dock.roll.server(p.selected) or 0)>now() then return end
-        dock.roll.save(p.selected,nil,nil)
-        p.input.Text=""
-        noticeUntil=0
-        refresh()
-    end)
 end
 listen(regional.badge.Activated,function()
     if dock.folded then dock.foldMenu(false) end
@@ -2231,13 +2329,6 @@ listen(actionA.Activated,function()
     elseif page==2 then filter=filter%#filters+1 list.CanvasPosition=Vector2.new(0,0)
     elseif page==3 then pinned=not pinned
     elseif page==4 then regional.pinned=not regional.pinned
-    elseif page==8 then
-        local g=dock.clocks.selected
-        if (dock.roll.server(g) or 0)<=now() then
-            dock.roll.save(g,now()+g.cycle,"Manual")
-            dock.clocks.input.Text=""
-            message("Reloj iniciado · "..g.id.." · Solo recordatorio")
-        end
     elseif page==6 then layers[6]=not layers[6] end
     update()
 end)
@@ -2249,6 +2340,7 @@ listen(actionB.Activated,function()
     else alerts=not alerts if not alerts then noticeUntil=0 end end
     update()
 end)
+dock.clocks.connect()
 update()
 
 
