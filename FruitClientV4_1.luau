@@ -1,4 +1,4 @@
--- Fruit Atlas 4.7 • Valores, calculadora de ofertas y memoria de eventos por partida.
+-- Fruit Atlas 4.8 • Relojes de Zioles, luna, frutas y evento de regalos.
 -- En Studio usa un LocalScript en StarterPlayerScripts y una copia como Script
 -- en ServerScriptService con HTTP habilitado para compartir la consulta web.
 local cfg = {radius=1500, maxPins=12, normal=0.5, eco=1.5,
@@ -228,7 +228,7 @@ local function sea()
         or regional.ids[game.PlaceId] or inferredSea
 end
 local keys={Fruit="NextFruitSpawnTime",Moon="NextFullMoonTime",Factory="NextFactoryRaidTime",
-    Pirate="NextPirateRaidTime",Shop="NextRestockTime"}
+    Pirate="NextPirateRaidTime",Shop="NextRestockTime",Gift="NextGiftEventTime"}
 local names={Fruit="Fruta natural",Moon="Luna llena",Factory="Fábrica",Pirate="Asalto pirata",Shop="Tienda"}
 local function raid()
     local n=sea()
@@ -249,7 +249,7 @@ local function published(k)
     if value==nil and k=="Shop" then value=field(RS:FindFirstChild("ShopStock"),key) end
     if value==nil then value=field(workspace,key) or field(RS,key) or field(Light,key) end
     local n=tonumber(value)
-    if (k=="Factory" or k=="Pirate") and n and n>=1e12 and n<1e13 then n=n/1000 end
+    if n and n>=1e12 and n<1e13 then n=n/1000 end
     return n
 end
 -- Memoria local del PlayerGui. Solo conserva horas de la instancia actual.
@@ -670,10 +670,10 @@ local function right(o) o.TextXAlignment=Enum.TextXAlignment.Right return o end
 local function outline(o) new("UIStroke",o,{Color=hex("37415E"),Thickness=1,ApplyStrokeMode=Enum.ApplyStrokeMode.Border}) end
 -- Barra de acceso directo. Los dos botones + solo controlan las listas.
 local layers={[2]=false,[6]=false}
-local tabNames={"Inicio","Frutas","Luna","Eventos","Tienda","Regalos","Precios"}
+local tabNames={"Inicio","Frutas","Luna","Eventos","Tienda","Regalos","Precios","Zioles"}
 local tabs,more={},{}
 local dock={folded=false}
-local bar=frame(screen,0,0,138,290,bg,12)
+local bar=frame(screen,0,0,138,332,bg,12)
 bar.BackgroundTransparency=1
 bar.AnchorPoint=Vector2.new(1,0)
 local fold=button(screen,0,0,94,30,"Atlas  ›",bg)
@@ -681,7 +681,7 @@ fold.AnchorPoint=Vector2.new(1,0)
 fold.TextSize=13
 outline(fold)
 local barScale=new("UIScale",bar)
-for pos,i in ipairs({1,2,4,6,5,3,7}) do
+for pos,i in ipairs({1,2,4,6,5,3,7,8}) do
     local wide=layers[i]~=nil
     local y=(pos-1)*42
     local width=wide and 100 or 84
@@ -701,11 +701,11 @@ local lunarBadge
 local function resize()
     local size=screen.AbsoluteSize
     local stack=size.X<480 and size.Y>(page==7 and 620 or 520)
-    local factor=math.clamp(math.min((size.Y-52)/290,stack and .88 or (size.X-24)/520),.3,1)
+    local factor=math.clamp(math.min((size.Y-52)/332,stack and .88 or (size.X-24)/520),.3,1)
     barScale.Scale=factor
     fold.Position=UDim2.new(1,-8,0,5)
     bar.Position=UDim2.new(1,-8,0,40)
-    local top=stack and math.ceil(290*factor)+48 or 40
+    local top=stack and math.ceil(332*factor)+48 or 40
     local rightMargin=stack and 8 or math.ceil(138*factor)+16
     local height=page==7 and 410 or 264
     window.Size=px(382,height)
@@ -1061,31 +1061,140 @@ do
     end
 end
 local announcements={}
-local function publicAnnouncement(title)
-    local low=title:lower()
-    if low:find("gacha",1,true) or low:find("zioles",1,true) then
-        local minutes=tonumber(low:match("vuelve en (%d+) minuto") or low:match("come back in (%d+) minute") or
-            low:match("disponible en (%d+) minuto") or low:match("available in (%d+) minute"))
-        if minutes and minutes>0 and minutes<=1440 then
-            local t=now()
-            if not announcements.gachaNoticeAt or announcements.gachaNoticeAt<=t or announcements.gachaMinutes~=minutes then
-                announcements.gachaNoticeAt,announcements.gachaMinutes=t+60*minutes,minutes
+-- Solo usa el tiempo personal publicado o el texto visible. El saludo de
+-- Zioles indica la frecuencia, pero no demuestra que se haya hecho un giro.
+dock.roll={cycle=7200,id="Normal",key="NextGachaTime"}
+dock.winter={cycle=3600,id="Festivo",key="NextFestiveGachaTime"}
+dock.clocks={selected=dock.roll,pinned=false}
+function dock.roll.parse(text,g)
+    g=g or dock.roll
+    local s=text:lower():gsub("á","a"):gsub("é","e"):gsub("í","i"):gsub("%s+"," ")
+    if #s>360 or s:find("spooky") or s:find("evento")
+        or s:find("cada ") or s:find("every ") then return end
+    local winter=s:find("festiv") or s:find("navid") or s:find("comprar otra tirada") or s:find("buy another roll")
+    if (winter~=nil)~=(g==dock.winter) then return end
+    if not (winter or s:find("zioles") or s:find("gacha") or s:find("fruta aleatori") or s:find("random fruit")) then return end
+    local part
+    for _,phrase in ipairs({"vuelve en ","regresa en ","vuelve dentro de ","disponible en ","espera ","esperar ",
+        "faltan ","te quedan ","come back in ","available in ","wait ","try again in "}) do
+        local pos=s:find(phrase,1,true)
+        if pos then part=s:sub(pos+#phrase) break end
+    end
+    if not part then return end
+    local h,m,sec=part:match("(%d+):(%d%d):(%d%d)")
+    if h then
+        if tonumber(m)>=60 or tonumber(sec)>=60 then return end
+    elseif part:find(":",1,true) then
+        h,m=part:match("^(%d%d?):(%d%d)%f[%D]")
+        if not h or tonumber(m)>=60 or part:find(":%d+:") then return end
+    else
+        h=part:match("(%d+)%s*h")
+        m=part:match("(%d+)%s*m")
+        sec=part:match("(%d+)%s*s")
+    end
+    local seconds=(tonumber(h) or 0)*3600+(tonumber(m) or 0)*60+(tonumber(sec) or 0)
+    if seconds>0 and seconds<=g.cycle then return seconds end
+end
+function dock.roll.server(g)
+    local t=tonumber(field(player,g.key))
+    if t and t>=1e12 then t=t/1000 end
+    if valid(t) and t<=now()+g.cycle+5 then return t end
+end
+function dock.roll.save(g,stamp,source)
+    g.at,g.source=stamp,source
+    g.armed=stamp and stamp>now() or false
+    gui:SetAttribute("Atlas"..g.id.."RollAt",stamp)
+    gui:SetAttribute("Atlas"..g.id.."RollSource",source)
+end
+for _,g in ipairs({dock.roll,dock.winter}) do
+    local stamp=gui:GetAttribute("Atlas"..g.id.."RollAt")
+    if valid(stamp) and math.abs(stamp-now())<=g.cycle then
+        dock.roll.save(g,stamp,gui:GetAttribute("Atlas"..g.id.."RollSource") or "Estimado")
+    end
+end
+function dock.roll.status(g,t)
+    local stamp=dock.roll.server(g)
+    if stamp and stamp>t then
+        if g.at~=stamp or g.source~="Servidor" then dock.roll.save(g,stamp,"Servidor") end
+    elseif stamp and (not g.at or g.at<=stamp) then
+        return "Disponible","Servidor",mint
+    end
+    if not g.at then return "Sin horario","Sin datos",dim end
+    if g.at<=t then return "Verificar",g.source,gold end
+    return duration(g.at-t),g.source,colorOf(g.source)
+end
+function dock.roll.observe(title)
+    local g=dock.roll
+    local seconds=dock.roll.parse(title)
+    if not seconds then g=dock.winter seconds=dock.roll.parse(title,g) end
+    if not seconds then return end
+    local t=now()
+    if g.lastSeconds==seconds and t-(g.lastSeen or 0)<4 then g.lastSeen=t return end
+    g.lastSeconds,g.lastSeen=seconds,t
+    if g==dock.roll then announcements.gachaMinutes=seconds/60 end
+    dock.roll.save(g,t+seconds,"Aviso ≈")
+end
+function dock.clocks.world(title)
+    local raw=title:lower():gsub("ó","o"):gsub("á","a"):gsub("é","e"):gsub("¡",""):gsub("%s+"," ")
+    local s=raw:gsub("[%p%s]+"," "):match("^%s*(.-)%s*$")
+    local t=now()
+    local k
+    if raw:find("proxima luna llena") or raw:find("luna llena en ") or raw:find("full moon in ") or raw:find("next full moon") then k="Moon"
+    elseif raw:find("proxima fruta natural") or raw:find("next fruit spawn") or raw:find("fruit spawns in ") or raw:find("fruta aparecera en ") then k="Fruit"
+    elseif raw:find("presents in ") or raw:find("regalos en ") or
+        ((raw:find("evento de regalos") or raw:find("present event") or raw:find("gift event")) and
+        (raw:find("comenzara") or raw:find("empieza") or raw:find("inicia") or raw:find("start") or raw:find(":%d%d"))) then k="Gift" end
+    if k and raw:find("%d") then
+        local h,m,sec=raw:match("(%d%d?):(%d%d):(%d%d)%f[%D]")
+        if not h and not raw:find(":",1,true) then
+            h=raw:match("(%d+)%s*ho") or "0"
+            m=raw:match("(%d+)%s*min") or "0"
+            sec=raw:match("(%d+)%s*se[gc]") or "0"
+        end
+        if h and tonumber(sec)<60 and ((h=="0" and not raw:find(":",1,true)) or tonumber(m)<60) then
+            local seconds=tonumber(h)*3600+tonumber(m)*60+tonumber(sec)
+            if seconds>0 and seconds<=14400 then
+                local last=announcements[k]
+                if not last or last.seconds~=seconds or t-last.seen>20 then
+                    announcements[k]={seconds=seconds,seen=t}
+                    if k=="Gift" then
+                        announcements.giftNoticeAt=t+seconds
+                        announcements.noticeMinutes=seconds/60
+                    else estimates[k]={at=t+seconds,source="Aviso ≈"} end
+                else last.seen=t end
+                return
             end
         end
     end
-    local n=tonumber(low:match("el evento de regalos comenzara en (%d+) minuto") or
-        low:match("el evento de regalos comenzará en (%d+) minuto") or
-        low:match("the gift event will start in (%d+) minute") or
-        low:match("the present event will start in (%d+) minute"))
-    if not n or n<1 or n>180 then return end
-    local t=now()
-    if not announcements.giftNoticeAt or announcements.giftNoticeAt<=t or announcements.noticeMinutes~=n then
-        announcements.giftNoticeAt=t+n*60
-        announcements.noticeMinutes=n
+    if s=="the light of a full moon peaks through the clouds" or s=="the light of a full moon peeks through the clouds"
+        or s:find("la luz de la luna llena",1,true) and s:find("nubes",1,true) then
+        if not announcements.moonAt or t-announcements.moonAt>300 then
+            announcements.moonAt=t
+            estimates.Moon=nil
+        end
+    elseif s=="a blox fruit has spawned in the game" or s=="a fruit has spawned in the game"
+        or s=="a fruit has spawned" or s=="ha aparecido una fruta en el juego" or s=="una fruta ha aparecido en el juego" then
+        if not announcements.fruitAt or t-announcements.fruitAt>120 then
+            announcements.fruitAt=t
+            estimate("Fruit",t,"Aviso ≈")
+        end
     end
 end
+function dock.clocks.gift(t)
+    local stamp=published("Gift")
+    if valid(stamp) and stamp>t then return duration(stamp-t),"Servidor" end
+    if announcements.giftNoticeAt and announcements.giftNoticeAt>t then
+        return duration(announcements.giftNoticeAt-t),"Aviso ≈"
+    end
+    return "Sin horario","Sin datos"
+end
+local function publicAnnouncement(title)
+    local low=title:lower()
+    if low:find("%d") then dock.roll.observe(title) end
+    dock.clocks.world(title)
+end
 
-local function visibleBanner(o)
+local function visibleBanner(o,dialog)
     if not o:IsA("TextLabel") or o.TextTransparency>=.95 or o:IsDescendantOf(screen) then return end
     local v=o
     local named=false
@@ -1100,12 +1209,42 @@ local function visibleBanner(o)
     local title=cleanPlace(o.ContentText)
     local raw=cleanPlace(o.Text)
     if title=="" then title=raw end
+    if dialog then
+        if #title<=360 and #title>=5 then return title end
+        return
+    end
     if #title>=14 and #title<=230 and regional.announce(title,"Pantalla") then return end
-    if #title<=110 and title:find("%d") then publicAnnouncement(title) end
+    if #title<=230 and #title>=8 then publicAnnouncement(title) end
     if #title<2 or #title>64 or title:find("[%d:]") then return end
     local bracket=tostring(o.ContentText or ""):match("^%s*<[^<>]+>%s*$")
     if title:lower()=="sea" or title:lower()=="mar" or title:lower()=="the sea" or title:lower()=="zona segura" then return end
     if bracket or named or known[title:lower()] or known[raw:lower()] then return title,known[title:lower()] or known[raw:lower()] end
+end
+-- Las dos zonas corresponden al diálogo y al mensaje de espera del evento.
+-- Solo se leen textos visibles. No se pulsan botones ni se envían compras.
+function dock.clocks.sample(w,h)
+    if w<=0 or h<=0 then return end
+    local seen,lines={},{}
+    local speaker=false
+    for _,pos in ipairs({{.185,.40},{.185,.44},{.24,.55},{.46,.60},{.50,.949},{.50,.974}}) do
+        for _,o in ipairs(gui:GetGuiObjectsAtPosition(math.floor(w*pos[1]),math.floor(h*pos[2]))) do
+            if not seen[o] then
+                seen[o]=true
+                local line=visibleBanner(o,true)
+                if line then
+                    if line:lower()=="zioles" then speaker=true end
+                    if line:find("%d") then table.insert(lines,{line,pos[2]<.8}) end
+                end
+            end
+        end
+    end
+    for _,item in ipairs(lines) do
+        local line=item[1]
+        if item[2] and speaker then line="Zioles "..line end
+        if line:find(":",1,true) or line:lower():find("min") or line:lower():find("ho") then
+            publicAnnouncement(line)
+        end
+    end
 end
 local function recordVisit(name,p,n)
     if not name or name=="" then return end
@@ -1156,7 +1295,7 @@ local function approximateIsland(p,n)
     end
     if best and dist<=350 and other-dist>65 then return "≈ "..best end
 end
--- Lectura limitada a la banda superior, sin recorrer etiquetas o el mapa entero.
+-- Lectura por zonas, sin recorrer todas las etiquetas ni el mapa.
 local elapsed=0
 local longFrames,maxDt=0,0
 listen(game:GetService("RunService").Heartbeat,function(dt)
@@ -1169,6 +1308,8 @@ listen(game:GetService("RunService").Heartbeat,function(dt)
     elapsed=0
     if not screen.Parent then cleanup() return end
     sampleBanner(now())
+    dock.clocks.sample(screen.AbsoluteSize.X,screen.AbsoluteSize.Y)
+    if dock.clocks.tick then dock.clocks.tick(now()) end
 end)
 local function locate(obj,p)
     local island=field(obj,"Island")
@@ -1265,12 +1406,15 @@ local function lunar(t)
     if full==nil then full=field(Light,"FullMoonActive") end
     local night=hour>=18 or hour<6
     local skyObj=Light:FindFirstChildOfClass("Sky")
+    local announced=announcements.moonAt and night and t-announcements.moonAt<1200 and full~=false
+    if not night and announcements.moonAt and t-announcements.moonAt>10 then announcements.moonAt=nil end
     local inferred=not phase and skyObj and skyObj.MoonTextureId:match("(%d+)$")=="9709149431"
     if full==true or (inferred and night and full~=false) then phase=5 end
+    if announced and not phase then phase=5 end
     local label=inferred and full==nil and "Llena probable" or phases[phase] or "Desconocida"
     local time,src,stamp=clock("Moon",t)
     local status=night and "Noche" or "Día"
-    if full==true then status="Luna llena activa"
+    if full==true or (announced and phase==5) then status="Luna llena activa"
     elseif full==nil and night and phase==5 then status="Posible luna llena" end
     if stamp then
         savedMoon,manualDue,manualNights=nil,nil,0
@@ -1372,7 +1516,8 @@ local function mapPage(gift,t,details)
     put(tabs[index],tabNames[index]..(enabled and (" · "..#found) or ""))
     if details and gift then
         actions(toggle,picking and "Cancelar" or "Marcar caja")
-        hero("Regalos cercanos","Radio horizontal · "..cfg.radius.." studs",tostring(total),scanning and "Indexando…" or "Puntos cargados",purple)
+        local waitTime,source=dock.clocks.gift(t)
+        hero("Regalos cerca · "..total,"Evento · "..cfg.radius.." studs de radio",waitTime,scanning and "Indexando…" or source,purple)
     elseif details then
         actions(filters[filter],toggle)
         local value,source=clock("Fruit",t)
@@ -1420,8 +1565,9 @@ local function mapPage(gift,t,details)
     return "Amarillo = natural · Borde desde 10M · Valores de intercambio"
 end
 local function announcementRow(t)
-    if announcements.giftNoticeAt and announcements.giftNoticeAt>t then
-        row("Evento de regalos","≈ Desde el aviso de la pantalla",duration(announcements.giftNoticeAt-t),gold)
+    local v,src=dock.clocks.gift(t)
+    if page==1 or src~="Sin datos" then
+        row("Evento de regalos",src.." · Independiente de las cajas del mapa",v,colorOf(src))
     end
 end
 function dock.eventsPage(t)
@@ -1549,13 +1695,11 @@ end
 -- Solo campos explícitos del calendario del proyecto y datos del jugador local.
 local function publicRows(t)
     announcementRow(t)
-    local gacha=tonumber(field(player,"NextGachaTime") or field(schedule(),"NextGachaTime"))
-    if valid(gacha) and gacha>t then
-        row("Gacha · próximo giro","Hora publicada para esta sesión",duration(gacha-t),mint)
-    elseif announcements.gachaNoticeAt and announcements.gachaNoticeAt>t then
-        row("Gacha · próximo giro","≈ Desde el aviso de la pantalla",duration(announcements.gachaNoticeAt-t),gold)
-    else
-        row("Gacha · próximo giro","Sin aviso ni fecha disponible","Sin horario",dim)
+    local v,src,c=dock.roll.status(dock.roll,t)
+    row("Zioles · Normal",src.." · Espera de 2 h",v,c)
+    if page==1 then
+        v,src,c=dock.roll.status(dock.winter,t)
+        row("Zioles · Festivo",src.." · Espera de 1 h",v,c)
     end
     local function odds(folder,label)
         local seen=0
@@ -1776,7 +1920,91 @@ function prices.view(t)
     local age=book.fetched and (" · hace "..math.max(0,math.floor((t-book.fetched)/60)).." min") or ""
     return "Blox Fruits Values · "..n.." resultados"..(partial and " · parcial" or "")..age
 end
-dock.screens={dock.home,function(t) return mapPage(false,t,true) end,dock.moonPage,dock.eventsPage,dock.shopPage,function(t) return mapPage(true,t,true) end,prices.view}
+-- El panel solo registra tiempos. No se ejecutan transacciones.
+do
+    local panel=dock.clocks
+    panel.controls=frame(window,10,103,362,93,bg,0)
+    panel.controls.Visible=false
+    panel.groups={dock.roll,dock.winter}
+    for i,g in ipairs(panel.groups) do
+        g.tab=button(panel.controls,(i-1)*184,0,178,32,g.id)
+        g.tab.TextSize=12
+    end
+    panel.input=round(new("TextBox",panel.controls,{Position=px(0,40),Size=px(173,36),
+        BackgroundColor3=card,BorderSizePixel=0,TextColor3=ink,PlaceholderColor3=dim,
+        PlaceholderText="Min restantes o 0:50",Text="",Font=normal,TextSize=12,ClearTextOnFocus=false}),8)
+    panel.apply=button(panel.controls,184,40,104,36,"Ajustar")
+    panel.reset=button(panel.controls,295,40,67,36,"Borrar")
+    panel.apply.TextSize=12 panel.reset.TextSize=12
+    panel.board=button(screen,0,0,254,123,"",bg)
+    panel.board.AnchorPoint=Vector2.new(.5,0)
+    panel.board.Visible=false
+    outline(panel.board)
+    panel.values={}
+    for i,name in ipairs({"Zioles · Normal","Zioles · Festivo","Fruta natural","Luna llena","Evento regalos"}) do
+        text(panel.board,11,5+(i-1)*23,117,21,name,12,ink,bold)
+        panel.values[i]=right(text(panel.board,128,5+(i-1)*23,115,21,"",12,dim,bold))
+    end
+    panel.toast=button(screen,0,0,280,32,"",bg)
+    panel.toast.AnchorPoint=Vector2.new(.5,0)
+    panel.toast.TextSize=12
+    panel.toast.Visible=false
+    outline(panel.toast)
+    function panel.tick(t)
+        for _,g in ipairs(panel.groups) do
+            dock.roll.status(g,t)
+            if g.armed and g.at and g.at<=t then
+                g.armed=false
+                if alerts then
+                    panel.untilAt=t+9
+                    put(panel.toast,"Zioles · "..g.id.." · Revisa tu giro")
+                    tint(panel.toast,mint)
+                    panel.toast.Position=UDim2.new(.5,0,0,5)
+                    panel.toast.Visible=true
+                end
+            end
+        end
+        if panel.toast.Visible and (not alerts or t>=(panel.untilAt or 0)) then panel.toast.Visible=false end
+    end
+    function panel.paint(t)
+        panel.controls.Visible=page==8
+        panel.board.Visible=panel.pinned and (not open or dock.folded)
+        if not panel.board.Visible then return end
+        panel.board.Position=UDim2.new(.5,0,0,regional.badge.Visible and 76 or 40)
+        local function set(i,v,src)
+            local approx=src=="Manual" or src=="Estimado" or src=="Aviso ≈" or src=="Preliminar"
+            put(panel.values[i],(approx and v:find(":") and "≈ " or "")..v)
+            tint(panel.values[i],colorOf(src))
+        end
+        set(1,dock.roll.status(dock.roll,t))
+        set(2,dock.roll.status(dock.winter,t))
+        set(3,clock("Fruit",t))
+        local v,src,_,status=lunar(t)
+        if status=="Luna llena activa" then v,src="Activa","Observado" end
+        set(4,v,src)
+        set(5,panel.gift(t))
+    end
+    function panel.view(t)
+        local selected=panel.selected
+        for _,g in ipairs(panel.groups) do
+            local value=dock.roll.status(g,t)
+            put(g.tab,g.id.." · "..value)
+            g.tab.BackgroundColor3=g==selected and mint or card
+            tint(g.tab,g==selected and bg or dim)
+        end
+        local value,src,color=dock.roll.status(selected,t)
+        hero("Giro "..selected.id:lower(),selected==dock.winter and "1 h · 250 dulces" or "2 h · Fruta aleatoria",value,src,color)
+        local lock=(dock.roll.server(selected) or 0)>t
+        panel.reset.Visible=not lock
+        panel.apply.Visible=not lock
+        panel.input.Visible=not lock
+        actions(not lock and "Acabo de girar" or nil,panel.pinned and "Quitar 5 relojes" or "Fijar 5 relojes")
+        if lock then return "Tiempo publicado para tu personaje. No requiere ajustes." end
+        if value=="Verificar" then return "Terminó el tiempo estimado. Confirma la disponibilidad con Zioles." end
+        return "«Acabo de girar» inicia el reloj. Ajustar acepta minutos u horas:minutos. No compra."
+    end
+end
+dock.screens={dock.home,function(t) return mapPage(false,t,true) end,dock.moonPage,dock.eventsPage,dock.shopPage,function(t) return mapPage(true,t,true) end,prices.view,dock.clocks.view}
 dock.lastWarn={}
 regional.badge=button(screen,0,0,298,32,"",bg)
 regional.badge.AnchorPoint=Vector2.new(.5,0)
@@ -1800,7 +2028,7 @@ local function paint()
     end
     if layers[2] and page~=2 then mapPage(false,t,false) end
     if layers[6] and page~=6 then mapPage(true,t,false) end
-    lunarBadge.Visible=pinned and (not open or dock.folded)
+    lunarBadge.Visible=pinned and not dock.clocks.pinned and (not open or dock.folded)
     if lunarBadge.Visible then
         local value,src=lunar(t)
         put(lunarBadge,"Luna llena · "..value.." · "..src)
@@ -1814,7 +2042,9 @@ local function paint()
         put(regional.badge,names[key].." · "..v.." · "..src)
         tint(regional.badge,colorOf(src))
     end
+    dock.clocks.paint(t)
     if not open then clearPins() return end
+    list.Visible=page~=8
     block.Visible=page~=7
     prices.panel.Visible=page==7
     footer.Position=px(12,page==7 and 375 or 230)
@@ -1852,7 +2082,7 @@ local function paint()
     tint(footer,noticeUntil>t and mint or dim)
 end
 dock.running=false
-function dock.activeUI() return alive and (open or pinned or regional.pinned or layers[2] or layers[6]) end
+function dock.activeUI() return alive and (open or pinned or regional.pinned or dock.clocks.pinned or layers[2] or layers[6]) end
 local function refresh()
     if not alive then return end
     local ok,err=pcall(paint)
@@ -1877,6 +2107,7 @@ local function update()
 end
 local function choose(n)
     picking=false
+    if page==8 and dock.clocks.input:IsFocused() then dock.clocks.input:ReleaseFocus() end
     page=page==n and 0 or n
     resize()
     open=page~=0
@@ -1894,14 +2125,56 @@ function dock.switchLayer(i)
 end
 function dock.foldMenu(hidden)
     if hidden and page==7 and prices.search:IsFocused() then prices.search:ReleaseFocus() end
+    if hidden and page==8 and dock.clocks.input:IsFocused() then dock.clocks.input:ReleaseFocus() end
     dock.folded=hidden
     bar.Visible=not hidden
     window.Visible=open and not hidden
     put(fold,hidden and "‹  Atlas" or "Atlas  ›")
-    fold.BackgroundColor3=hidden and (layers[2] or layers[6] or pinned or regional.pinned) and hex("275453") or bg
+    fold.BackgroundColor3=hidden and (layers[2] or layers[6] or pinned or regional.pinned or dock.clocks.pinned) and hex("275453") or bg
     update()
 end
 listen(fold.Activated,function() dock.foldMenu(not dock.folded) end)
+do
+    local p=dock.clocks
+    local function showClocks()
+        p.toast.Visible=false
+        if dock.folded then dock.foldMenu(false) end
+        if page~=8 then choose(8) end
+    end
+    listen(p.board.Activated,showClocks)
+    listen(p.toast.Activated,showClocks)
+    for _,g in ipairs(p.groups) do
+        listen(g.tab.Activated,function()
+            p.selected=g
+            p.input.Text=""
+            noticeUntil=0
+            refresh()
+        end)
+    end
+    listen(p.apply.Activated,function()
+        local g=p.selected
+        if page~=8 or (dock.roll.server(g) or 0)>now() then return end
+        local raw=p.input.Text:match("^%s*(.-)%s*$")
+        local h,m=raw:match("^(%d%d?):(%d%d)$")
+        local mins=tonumber(raw:match("^(%d+)$"))
+        if h and tonumber(m)<60 then mins=tonumber(h)*60+tonumber(m) end
+        if not mins or mins<1 or mins>g.cycle/60 then
+            message("Usa de 1 a "..(g.cycle/60).." minutos o el formato H:MM.")
+        else
+            dock.roll.save(g,now()+mins*60,"Manual")
+            p.input.Text=""
+            message("Tiempo restante ajustado · "..g.id)
+        end
+        refresh()
+    end)
+    listen(p.reset.Activated,function()
+        if page~=8 or (dock.roll.server(p.selected) or 0)>now() then return end
+        dock.roll.save(p.selected,nil,nil)
+        p.input.Text=""
+        noticeUntil=0
+        refresh()
+    end)
+end
 listen(regional.badge.Activated,function()
     if dock.folded then dock.foldMenu(false) end
     if page~=4 then choose(4) end
@@ -1958,6 +2231,13 @@ listen(actionA.Activated,function()
     elseif page==2 then filter=filter%#filters+1 list.CanvasPosition=Vector2.new(0,0)
     elseif page==3 then pinned=not pinned
     elseif page==4 then regional.pinned=not regional.pinned
+    elseif page==8 then
+        local g=dock.clocks.selected
+        if (dock.roll.server(g) or 0)<=now() then
+            dock.roll.save(g,now()+g.cycle,"Manual")
+            dock.clocks.input.Text=""
+            message("Reloj iniciado · "..g.id.." · Solo recordatorio")
+        end
     elseif page==6 then layers[6]=not layers[6] end
     update()
 end)
@@ -1965,6 +2245,7 @@ listen(actionB.Activated,function()
     if page==6 then picking=not picking noticeUntil=0
     elseif page==3 then setNight()
     elseif page==2 then layers[2]=not layers[2]
+    elseif page==8 then dock.clocks.pinned=not dock.clocks.pinned
     else alerts=not alerts if not alerts then noticeUntil=0 end end
     update()
 end)
