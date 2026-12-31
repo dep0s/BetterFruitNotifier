@@ -1,4 +1,4 @@
--- Fruit Atlas 6.1
+-- Fruit Atlas 6.1.1
 -- Los eventos marinos se guardan localmente. Solo AtlasSync en el equipo del
 -- propietario sincroniza los CSV de encuentros. No se incluyen claves de GitHub.
 -- En Studio usa un LocalScript en StarterPlayerScripts y una copia como Script
@@ -1235,7 +1235,22 @@ dock.clocks={selected=dock.roll,pinned=memory.get("Pin")==1}
 if previous then dock.clocks.pinned=previous.clocks end
 -- La selección del jugador solamente aporta contexto. Nunca inicia una cuenta.
 dock.reward={}
+function dock.reward.offer(line)
+    if line:find("esper") or line:find("wait") or line:find("cada ") or line:find("every ") then return end
+    if (line:find("fruta aleatori") or line:find("random fruit") or line:find("random blox fruit") or line:find("fruta al azar"))
+        and line:find("%d") and (line:find("%$") or line:find("beli") or line:find("money")) then return dock.roll end
+    if line:find("250") and (line:find("cand") or line:find("dulce"))
+        and (line:find("roll") or line:find("spin") or line:find("giro") or line:find("tirada") or line:find("girar")) then return dock.winter end
+end
+function dock.reward.clear(g)
+    for _,k in ipairs({"pending","recent","receipt"}) do
+        local item=dock.reward[k]
+        if item and (not g or item.g==g) then dock.reward[k]=nil end
+    end
+end
 function dock.reward.action(line)
+    if line=="fruta aleatoria" or line=="random fruit" or line=="random blox fruit" or line=="fruta al azar" then return "normal" end
+    if line=="gacha festivo" or line=="festive gacha" or line=="festive winter gacha" then return "festive" end
     if line=="comprar" or line=="buy" or line=="confirmar" or line=="confirm" or line=="purchase"
         or line=="girar" or line=="roll" or line=="spin" or line=="tirar" or line=="250"
         or line:match("^250%s*cand") or line:match("^250%s*dulce") then return "buy" end
@@ -1251,7 +1266,10 @@ do
     local starts={"obtuviste","has obtenido","recibiste","has recibido","conseguiste","ganaste","has ganado",
         "te ha tocado","te toco","articulo obtenido","objeto obtenido","item obtained","you got",
         "you received","you obtained","you have received","you have obtained","you rolled","you won",
-        "you have rolled","fruit obtained","fruta obtenida"}
+        "you have rolled","fruit obtained","fruta obtenida","has conseguido","acabaste de obtener",
+        "acabas de obtener","te salio","you've received","you've obtained","received:",
+        "obtained:","fruta recibida","fruit received","you just received","you have gotten",
+        "te ha salido","has recibido como recompensa","you have been rewarded with"}
     function dock.reward.prefix(line)
         for _,prefix in ipairs(starts) do
             if line:sub(1,#prefix)==prefix then return #prefix end
@@ -1282,7 +1300,9 @@ function dock.reward.confirm(g,t,line)
         return
     end
     if t<(g.lastSeen or 0)-2 then return end
-    if g.at and g.at>t+60 then return end
+    -- Una compra confirmada sustituye la estimación anterior, incluso si aún no venció.
+    r.clear(g)
+    r.receipt={g=g,t=t}
     g.rewardAt=t
     g.lastSeconds,g.lastSeen=nil,t
     dock.roll.save(g,t+g.cycle,"Estimado")
@@ -1294,7 +1314,7 @@ function dock.reward.notice(line,context,sent)
     local attempt=r.pending
     if attempt and now()-attempt.t>20 then r.pending=nil attempt=nil end
     if r.failed(line) then
-        if attempt and t>=attempt.t-1 and (not context or attempt.g==context) then r.pending=nil end
+        if not attempt or t>=attempt.t-1 then r.clear(context) end
         return
     end
     if not r.isFruit(line) then return end
@@ -1307,6 +1327,10 @@ function dock.reward.notice(line,context,sent)
         g=context
     elseif attempt and t>=attempt.t-1 then
         g=attempt.g
+    elseif r.recent and t>=r.recent.t-1 and t-r.recent.t<=20 and not r.recent.offerVisible then
+        g=r.recent.g
+    elseif r.receipt and math.abs(t-r.receipt.t)<=5 then
+        g=r.receipt.g
     end
     if not g or attempt and attempt.g~=g then return end
     r.confirm(g,t,line)
@@ -1321,7 +1345,8 @@ function dock.roll.clean(text)
         :gsub("：",":"):gsub("Á","a"):gsub("É","e"):gsub("Í","i"):gsub("Ó","o"):gsub("Ú","u")
         :lower():gsub("á","a"):gsub("é","e"):gsub("í","i")
         :gsub("ó","o"):gsub("ú","u"):gsub("¡",""):gsub("%s+"," "):gsub("%s*:%s*",":")
-        :gsub("^[%s%[]+",""):gsub("[%s%].!]+$",""))
+        :gsub("^[%s%[]+",""):gsub("[%s%].!]+$","")
+        :gsub("^system%]:?%s*",""):gsub("^sistema%]:?%s*",""))
 end
 function dock.roll.parse(text,g,context)
     g=g or dock.roll
@@ -1417,9 +1442,9 @@ function dock.roll.observe(title,context,sent)
     if not seconds then g=dock.winter seconds=dock.roll.parse(title,g,context) end
     if not seconds then return end
     local t=sent or now()
-    local pending=dock.reward.pending
-    if pending and pending.g==g and t>=pending.t-1 then dock.reward.pending=nil end
     if t<(g.lastSeen or 0) then return end
+    if g.rewardAt and t-g.rewardAt<5 and seconds==0 then return end
+    dock.reward.clear(g)
     if g.lastSeconds==seconds and t-(g.lastSeen or 0)<60 then g.lastSeen=t return true end
     if seconds==0 then
         -- Cuando el juego redondea a minutos, 00:00 no garantiza que permita girar.
@@ -1858,6 +1883,8 @@ do
         end)
     end
     local function remove(o)
+        local recent=dock.reward.recent
+        if recent and recent.offerVisible==o then recent.offerVisible=nil end
         if watched[o] then clear(watched[o]) watched[o]=nil end
         candidates[o]=nil
     end
@@ -1871,7 +1898,7 @@ do
         if #s<=90 and o:IsA("TextLabel") and dock.stats.identify(s) and visibleBanner(o,false) then
             dock.stats.encounter(s)
         end
-        if s:find("zioles",1,true) or s:find("gacha",1,true) or s:find("fruta aleatori",1,true)
+        if dock.reward.offer(s) or s:find("zioles",1,true) or s:find("gacha",1,true) or s:find("fruta aleatori",1,true)
             or s:find("random fruit",1,true) or dock.reward.action(s) or dock.reward.prefix(s) or dock.reward.failed(s)
             or s:find("present") or s:find("regalos") or s:find("gift") or s:find("luna llena") or s:find("full moon")
             or s:find("fruit") and s:find("spawn") or s:find("fruta") and (s:find("aparec") or s:find("natural"))
@@ -1952,6 +1979,7 @@ do
     local function trackAction(o,state,line,context,dialog)
         state.choice=nil
         local action=dock.reward.action(line)
+        if action=="normal" then context=dock.roll elseif action=="festive" then context=dock.winter end
         if not action or (context~=dock.roll and context~=dock.winter) then return end
         local button=o
         while button and button~=gui and not button:IsA("TextButton") and not button:IsA("ImageButton") do
@@ -1967,8 +1995,11 @@ do
             local choice=entry and entry.choice
             if not choice or not alive then return end
             if choice.action=="cancel" then
-                offers[choice.dialog]=nil
+                if choice.dialog then offers[choice.dialog]=nil end
+                dock.reward.clear(choice.context)
+            elseif choice.action=="normal" or choice.action=="festive" then
                 dock.reward.pending=nil
+                dock.reward.recent={g=choice.context,t=now()}
             else
                 dock.reward.pending={g=choice.context,t=now()}
             end
@@ -2009,8 +2040,16 @@ do
         for o,state in pairs(candidates) do
             local line=visibleBanner(o,true)
             state.line=line
+            local recent=dock.reward.recent
+            if recent and recent.offerVisible==o and (not line or not dock.reward.offer(line)) then
+                recent.offerVisible=nil
+            end
             if not line then state.read=nil state.context=nil state.choice=nil
             else
+                local offer=dock.reward.offer(line)
+                if offer and state.read~=line then
+                    dock.reward.recent={g=offer,t=now(),offerVisible=o}
+                end
                 local kind=marker(line,o) or worldHeader(line)
                 if kind then
                     local parent=scope(o)
@@ -2028,6 +2067,13 @@ do
             local line=state.line
             if line then
                 local context,dialog=matchContext(o,headers)
+                local recent=dock.reward.recent
+                if not context and recent and now()-recent.t<=20 and dock.reward.action(line) then
+                    local p=scope(o)
+                    if p and (p.Name:lower():find("dialog") or p.Name:lower():find("gacha")) then
+                        context,dialog=recent.g,p
+                    end
+                end
                 if state.read~=line or state.context~=context then
                     local fresh=state.read~=line
                     state.read,state.context=line,context
@@ -2046,6 +2092,34 @@ do
         end
     end
     function dock.clocks.connect()
+        -- Una fruta nueva tras pulsar Comprar también confirma el giro si el aviso
+        -- dura muy poco. Ignora herramientas conocidas y las marcadas como soltadas.
+        local owned=setmetatable({},{__mode="k"})
+        local function connectBag(bag)
+            if not bag:IsA("Backpack") then return end
+            for _,item in ipairs(bag:GetChildren()) do owned[item]=true end
+            listen(bag.ChildAdded,function(item)
+                if owned[item] or not item:IsA("Tool") then return end
+                owned[item]=true
+                local r,t=dock.reward,now()
+                local a=r.pending
+                if not a or t-a.t>12 or item:GetAttribute("Dropped")==true then return end
+                local name=dock.roll.clean(item.Name)
+                if not r.names[prices.norm(name)] then return end
+                r.confirm(a.g,t,"you got "..name)
+            end)
+        end
+        if player.FindFirstChildOfClass then
+            local bag=player:FindFirstChildOfClass("Backpack")
+            if bag then connectBag(bag) end
+            listen(player.ChildAdded,connectBag)
+            local function character(model)
+                for _,item in ipairs(model:GetChildren()) do if item:IsA("Tool") then owned[item]=true end end
+                listen(model.ChildAdded,function(item) if item:IsA("Tool") then owned[item]=true end end)
+            end
+            if player.Character then character(player.Character) end
+            if player.CharacterAdded then listen(player.CharacterAdded,character) end
+        end
         listen(gui.DescendantAdded,watch)
         listen(gui.DescendantRemoving,remove)
         table.insert(links,{Disconnect=function()
@@ -2848,7 +2922,7 @@ do
         end
         put(panel.caption,a) put(panel.hint,b)
         tint(panel.caption,src=="Sin datos" and sky or color)
-        return "Atlas 6.1 · "..memory.label.." · ≈ indica una estimación."
+        return "Atlas 6.1.1 · "..memory.label.." · ≈ indica una estimación."
     end
 end
 dock.screens={dock.home,function(t) return mapPage(false,t,true) end,dock.moonPage,dock.eventsPage,dock.shopPage,function(t) return mapPage(true,t,true) end,prices.view,dock.clocks.view,dock.stats.view}
