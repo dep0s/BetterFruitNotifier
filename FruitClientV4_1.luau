@@ -1,6 +1,7 @@
--- Fruit Atlas 5.3 • Apagado completo, rendimiento y navegación.
+-- Fruit Atlas 5.4 • Entrada de habilidades y pausa de combate.
 -- En Studio usa un LocalScript en StarterPlayerScripts y una copia como Script
 -- en ServerScriptService con HTTP habilitado para compartir la consulta web.
+local function startAtlas(previous)
 local cfg = {radius=1500, maxPins=12, normal=0.5, eco=1.5,
     intervals={Fruit=3600,Factory=5400,Pirate=4500}, weekendFruit=2700,
     warnBefore=300, maxRows=120}
@@ -198,6 +199,8 @@ local function cleanup()
     if memory.flush then pcall(memory.flush) end
 end
 listen(screen.Destroying,cleanup)
+-- En modo de señales diferidas, Destroying puede llegar después de desconectar la interfaz.
+listen(gui.ChildRemoved,function(child) if child==screen then cleanup() end end)
 local function now() return workspace:GetServerTimeNow() end
 local function field(obj,key)
     if obj then
@@ -217,6 +220,9 @@ local function valid(n)
     return type(n)=="number" and n>=1000000000 and n<100000000000
 end
 local seaOverride,filter,eco,alerts=0,1,false,true
+if previous then
+    seaOverride,filter,eco,alerts=previous.sea,previous.filter,previous.eco,previous.alerts
+end
 local page,open=0,false
 local inferredSea
 local regional={
@@ -522,7 +528,7 @@ end
 local function worldChange(obj)
     if obj.Name=="Fruits" then bindFolder()
     elseif obj.Name=="IslandZones" then bindZones()
-    else classify(obj,false) end
+    elseif obj.Parent==workspace or fruits[obj] then classify(obj,false) end
 end
 listen(workspace.ChildAdded,worldChange)
 listen(workspace.ChildRemoved,worldChange)
@@ -570,12 +576,12 @@ end
 -- Un índice local construido por lotes. El filtro por distancia se aplica en scan().
 -- No consultamos un cubo completo cada tres segundos.
 local indexStarted,scanning=false,false
-local stack,addQueue,first,last={}, {},1,0
+local stack={}
 local worker,watcher=nil,nil
 local function indexOne(o)
-    if not o.Parent or not (o:IsA("BasePart") or o:IsA("Model")) then return end
     local name=o.Name:lower()
     if not (name:find("gift",1,true) or name:find("present",1,true) or name:find("regalo",1,true)) then return end
+    if not o.Parent or not (o:IsA("BasePart") or o:IsA("Model")) then return end
     if labels[name:gsub("[%s_%-%.]",""):gsub("%d+$","")] then candidates[o]=true end
 end
 local function workBatch()
@@ -584,12 +590,7 @@ local function workBatch()
     local max=eco and 48 or 110
     for i=1,max do
         local item=nil
-        if first<=last then
-            item=addQueue[first]
-            addQueue[first]=nil
-            first=first+1
-            if first>last then first,last=1,0 end
-        elseif #stack>0 then
+        if #stack>0 then
             local batch=stack[#stack]
             item=batch[#batch]
             batch[#batch]=nil
@@ -615,11 +616,10 @@ end
 local function beginIndex()
     if indexStarted then return end
     indexStarted,scanning=true,true
+    -- Las partículas y piezas de ataques no deben crear una cola de trabajo.
     watcher=workspace.DescendantAdded:Connect(function(o)
-        if not alive then return end
-        last=last+1
-        addQueue[last]=o
-        scheduleBatch()
+        if not alive or not indexStarted then return end
+        indexOne(o)
     end)
     local top=workspace:GetChildren()
     if #top>0 then stack[1]=top end
@@ -628,8 +628,8 @@ end
 local function endIndex()
     if worker then worker:Disconnect() worker=nil end
     if watcher then watcher:Disconnect() watcher=nil end
-    stack,addQueue,candidates={}, {},{}
-    first,last,indexStarted,scanning=1,0,false,false
+    stack,candidates={},{}
+    indexStarted,scanning=false,false
 end
 table.insert(links,{Disconnect=endIndex})
 -- Consolidar el mismo objeto antes de calcular el total y crear etiquetas.
@@ -807,6 +807,7 @@ local function right(o) o.TextXAlignment=Enum.TextXAlignment.Right return o end
 local function outline(o) new("UIStroke",o,{Color=hex("37415E"),Thickness=1,ApplyStrokeMode=Enum.ApplyStrokeMode.Border}) end
 -- Barra de acceso directo. Los dos botones + solo controlan las listas.
 local layers={[2]=false,[6]=false}
+if previous then layers[2],layers[6]=previous.fruits,previous.gifts end
 local tabNames={"Inicio","Frutas","Luna","Eventos","Tienda","Regalos","Precios","Zioles","Navegar"}
 local tabs,more={},{}
 local dock={folded=false,nav={labels={}}}
@@ -822,6 +823,10 @@ dock.off=button(screen,0,0,112,30,"Apagar Atlas",hex("832E43"))
 dock.off.AnchorPoint=Vector2.new(1,0)
 dock.off.Position=UDim2.new(1,-108,0,5)
 dock.off.TextSize=12
+dock.pause=button(screen,0,0,98,30,"Pausar",raised)
+dock.pause.AnchorPoint=Vector2.new(1,0)
+dock.pause.Position=UDim2.new(1,-226,0,5)
+dock.pause.TextSize=12
 listen(dock.off.Activated,function()
     if not alive then return end
     screen.Enabled=false
@@ -1095,7 +1100,7 @@ local function clearPins()
     end
 end
 -- Solo texto visible de los rótulos de llegada. Las referencias se quedan en esta sesión.
-local visits={}
+local visits=previous and previous.visits or {}
 local lastBanner,lastCheck,lastPlace=nil,-math.huge,nil
 local function cleanPlace(s)
     return (tostring(s or ""):gsub("[<>%[%]]",""):gsub("%s+"," "):match("^%s*(.-)%s*$"))
@@ -1224,6 +1229,7 @@ regional.restoreClocks(now())
 dock.roll={cycle=7200,id="Normal",key="NextGachaTime"}
 dock.winter={cycle=3600,id="Festivo",key="NextFestiveGachaTime"}
 dock.clocks={selected=dock.roll,pinned=memory.get("Pin")==1}
+if previous then dock.clocks.pinned=previous.clocks end
 -- La selección del jugador solamente aporta contexto. Nunca inicia una cuenta.
 dock.reward={}
 function dock.reward.action(line)
@@ -1610,7 +1616,9 @@ do
         local v=o
         while v and v~=gui do
             local name=v.Name:lower()
-            if v==screen or name:find("chat",1,true) or name:find("quest",1,true) then return end
+            if v==screen or name:find("chat",1,true) or name:find("quest",1,true)
+                or name=="skills" or name=="hotbar" or name=="damagecounter" or name=="damagenumbers"
+                or name=="skillcooldown" or name=="abilitybar" then return end
             v=v.Parent
         end
         if v~=gui then return end
@@ -1903,7 +1911,8 @@ end
 
 local phases={"Nueva","Creciente","Cuarto creciente","Gibosa creciente","Llena","Gibosa menguante","Cuarto menguante","Menguante"}
 local sampleT,sampleH,speed,lastGood,stalled,preliminary
-local pinned=false
+local pinned=previous and previous.moon or false
+if previous then regional.pinned=previous.regional end
 lunarBadge=button(screen,0,0,298,32,"",bg)
 lunarBadge.AnchorPoint=Vector2.new(.5,0)
 lunarBadge.Visible=false
@@ -2298,7 +2307,7 @@ function dock.home(t)
 end
 
 prices.category=1
-prices.offer={}
+prices.offer=previous and previous.offer or {}
 prices.limitMessage="Oferta completa · Pulsa un objeto para quitarlo."
 prices.tabs={}
 prices.slots={}
@@ -2550,7 +2559,7 @@ do
         end
         put(panel.caption,a) put(panel.hint,b)
         tint(panel.caption,src=="Sin datos" and sky or color)
-        return "Atlas 5.3 · "..memory.label.." · ≈ indica una estimación."
+        return "Atlas 5.4 · "..memory.label.." · ≈ indica una estimación."
     end
 end
 dock.screens={dock.home,function(t) return mapPage(false,t,true) end,dock.moonPage,dock.eventsPage,dock.shopPage,function(t) return mapPage(true,t,true) end,prices.view,dock.clocks.view}
@@ -2655,8 +2664,17 @@ local function update()
         dock.running=false
     end)
 end
+function dock.setPicking(value)
+    picking=value
+    if dock.pickLink then dock.pickLink:Disconnect() dock.pickLink=nil end
+    if value then
+        dock.pickLink=game:GetService("UserInputService").InputBegan:Connect(dock.pickGift)
+    end
+end
+table.insert(links,{Disconnect=function() dock.setPicking(false) end})
 local function choose(n)
-    picking=false
+    dock.setPicking(false)
+    if page==7 and prices.search:IsFocused() then prices.search:ReleaseFocus() end
     page=page==n and 0 or n
     resize()
     open=page~=0
@@ -2673,10 +2691,12 @@ function dock.switchLayer(i)
     update()
 end
 function dock.foldMenu(hidden)
+    if hidden then dock.setPicking(false) end
     if hidden and page==7 and prices.search:IsFocused() then prices.search:ReleaseFocus() end
     dock.folded=hidden
     bar.Visible=not hidden
     dock.off.Visible=not hidden
+    dock.pause.Visible=not hidden
     window.Visible=open and not hidden
     put(fold,hidden and "‹  Atlas" or "Atlas  ›")
     fold.BackgroundColor3=hidden and (layers[2] or layers[6] or pinned or regional.pinned or dock.clocks.pinned or dock.nav.running) and hex("275453") or bg
@@ -2756,12 +2776,14 @@ listen(actionA.Activated,function()
     elseif page==2 then filter=filter%#filters+1 list.CanvasPosition=Vector2.new(0,0)
     elseif page==3 then pinned=not pinned
     elseif page==4 then regional.pinned=not regional.pinned
-    elseif page==9 then dock.nav.toggle()
+    elseif page==9 then
+        -- Un botón de parada desactualizado nunca debe arrancar de nuevo el barco.
+        if dock.nav.running or not actionA.Text:find("Detener",1,true) then dock.nav.toggle() end
     elseif page==6 then layers[6]=not layers[6] end
     update()
 end)
 listen(actionB.Activated,function()
-    if page==6 then picking=not picking noticeUntil=0
+    if page==6 then dock.setPicking(not picking) noticeUntil=0
     elseif page==3 then setNight()
     elseif page==2 then layers[2]=not layers[2]
     elseif page==8 then
@@ -2781,7 +2803,8 @@ function dock.nav.install()
     local red=hex("FF817D")
     local modes={"Patrulla","Círculo","Recto","Explorar","Regreso"}
     local targets={"Dungeon","Isla Kitsune","Prehistórica"}
-    local selected={true,true,true}
+    local selected=previous and previous.selected or {true,true,true}
+    n.selected=selected
     local choices={}
     local ranges={600,1200,2400,4800}
     local levelNames={"Peligro 2","Peligro 3","Peligro 4","Peligro 5","Peligro 6"}
@@ -2799,6 +2822,10 @@ function dock.nav.install()
         return eventsByName[name]
     end
     n.mode,n.range,n.level=1,2,5
+    if previous then
+        n.mode,n.range,n.level=previous.mode,previous.range,previous.level
+        n.base,n.manual=previous.base,previous.manual
+    end
     n.reason="Se detiene al detectar cualquier objetivo marcado."
     n.controls=frame(window,10,102,362,94,bg,0)
     n.controls.Visible=false
@@ -2927,12 +2954,17 @@ function dock.nav.install()
     end
     function n.stop(why,silent)
         if n.conn then n.conn:Disconnect() n.conn=nil end
+        if n.inputs then clear(n.inputs) end
         neutral()
         n.running=false
         n.power,n.turn=0,0
         n.seat,n.human,n.params=nil,nil,nil
         n.reason=why or "Control manual"
         n.halt.Visible=false
+        if silent and alive and page==9 then
+            put(actionA,n.guide and "Iniciar guía" or "Iniciar piloto")
+            put(actionB,"Fijar base")
+        end
         if not silent and alive then
             message(n.reason)
             if not open or dock.folded or page~=9 then dock.clocks.notify(n.reason,5) end
@@ -3097,6 +3129,7 @@ function dock.nav.install()
         n.power,n.turn,n.nextPlan,n.nextSense=0,0,0,0
         n.moved,n.lastPos=now(),n.start
         n.running=true
+        n.bindInputs()
         n.state,n.hint=modes[n.mode],"Comprobando"
         n.halt.Visible=true
         noticeUntil=0
@@ -3154,22 +3187,27 @@ function dock.nav.install()
     end)
     listen(n.halt.Activated,function() if n.running then n.stop("Control manual") end end)
     local directions={W=true,A=true,S=true,D=true,Up=true,Down=true,Left=true,Right=true}
-    listen(keys.InputBegan,function(input)
+    local function onKey(input)
         if not n.running then return end
         local code=input.KeyCode and input.KeyCode.Name
         if code=="X" or code=="Z" or code=="C" or code=="V" or code=="F" or code=="Escape" or code=="Space" or (not n.guide and directions[code]) then
-            n.stop("Control manual")
+            -- Soltar el timón ya. La interfaz se actualizará en su ciclo normal.
+            n.stop("Control manual",true)
         end
-    end)
-    if keys.InputChanged then
-        listen(keys.InputChanged,function(input)
-            if n.running and not n.guide and input.KeyCode==Enum.KeyCode.Thumbstick1 and input.Position.Magnitude>.25 then
-                n.stop("Control manual")
-            end
-        end)
     end
-    if keys.WindowFocusReleased then
-        listen(keys.WindowFocusReleased,function() if n.running then n.stop("Ventana en pausa") end end)
+    n.inputs={}
+    function n.bindInputs()
+        listen(keys.InputBegan,onKey,n.inputs)
+        if not n.guide and keys.InputChanged then
+            listen(keys.InputChanged,function(input)
+                if n.running and input.KeyCode==Enum.KeyCode.Thumbstick1 and input.Position.Magnitude>.25 then
+                    n.stop("Control manual",true)
+                end
+            end,n.inputs)
+        end
+        if keys.WindowFocusReleased then
+            listen(keys.WindowFocusReleased,function() if n.running then n.stop("Ventana en pausa",true) end end,n.inputs)
+        end
     end
     dock.screens[9]=function()
         local seat=n.running and n.seat or preview()
@@ -3216,8 +3254,7 @@ update()
 
 
 -- Selección explícita de una pieza visible. No se envía al servidor.
-local input=game:GetService("UserInputService")
-listen(input.InputBegan,function(key,processed)
+function dock.pickGift(key,processed)
     if not picking or processed or page~=6 or dock.folded then return end
     if key.UserInputType~=Enum.UserInputType.MouseButton1 then return end
     local part=player:GetMouse().Target
@@ -3238,6 +3275,28 @@ listen(input.InputBegan,function(key,processed)
         message(gifts[obj] and "Este objeto ya tiene etiqueta." or "Marca manual. Disponibilidad sin confirmar.")
         layers[6]=true
     end
-    picking=false
+    dock.setPicking(false)
     update()
+end
+listen(dock.pause.Activated,function()
+    if not alive then return end
+    local n=dock.nav
+    local options={sea=seaOverride,filter=filter,eco=eco,alerts=alerts,fruits=layers[2],gifts=layers[6],
+        visits=visits,offer=prices.offer,moon=pinned,regional=regional.pinned,clocks=dock.clocks.pinned,
+        selected=n.selected,mode=n.mode,range=n.range,level=n.level,base=n.base,manual=n.manual}
+    screen.Enabled=false
+    cleanup()
+    screen:Destroy()
+    local paused=new("ScreenGui",gui,{Name="FruitObserverLocal",ResetOnSpawn=false,DisplayOrder=95})
+    local resume=button(paused,0,0,146,30,"Reanudar Atlas",bg)
+    resume.AnchorPoint=Vector2.new(1,0)
+    resume.Position=UDim2.new(1,-8,0,5)
+    resume.TextSize=12
+    resume.Activated:Connect(function()
+        if not paused.Parent then return end
+        paused:Destroy()
+        startAtlas(options)
+    end)
 end)
+end
+startAtlas()
