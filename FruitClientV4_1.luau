@@ -1,4 +1,4 @@
--- Fruit Atlas 6.2
+-- Fruit Atlas 6.2.1
 -- Los eventos marinos se guardan localmente. Solo AtlasSync en el equipo del
 -- propietario sincroniza los CSV de encuentros. No se incluyen claves de GitHub.
 -- En Studio usa un LocalScript en StarterPlayerScripts y una copia como Script
@@ -1243,6 +1243,7 @@ function dock.reward.offer(line)
         and (line:find("roll") or line:find("spin") or line:find("giro") or line:find("tirada") or line:find("girar")) then return dock.winter end
 end
 function dock.reward.clear(g)
+    dock.reward.unpacking=nil
     for _,k in ipairs({"pending","recent","receipt"}) do
         local item=dock.reward[k]
         if item and (not g or item.g==g) then dock.reward[k]=nil end
@@ -1279,6 +1280,22 @@ do
     for _,id in pairs(prices.aliases) do names[id]=true end
     for id in ("magma portal trex gas yeti dragon kitsune control leopard falcon barrier chop rumble"):gmatch("%S+") do names[id]=true end
     dock.reward.names=names
+    function dock.reward.fruitKey(item)
+        item=item:gsub("💰",""):gsub("🎉",""):gsub("…",""):gsub("^[%s%p]+","")
+            :gsub("^una? ",""):gsub("^an? ",""):gsub(" from .*$",""):gsub(" de zioles.*$","")
+            :gsub(" del gacha.*$",""):gsub("[%s%p]+$",""):gsub("^%[",""):gsub("^<","")
+        local key=prices.norm(item)
+        if names[key] or prices.byName and prices.byName[key] then return key end
+    end
+    function dock.reward.unpackText(line)
+        if not (line:find("desempac",1,true) or line:find("desempaquet",1,true)
+            or line:find("unboxed",1,true) or line:find("unpacked",1,true)) then return end
+        local text=line:gsub("💰",""):gsub("🎉",""):gsub("^[%s%p]+","")
+            :gsub("^felicidades[%s%p]+",""):gsub("^congratulations[%s%p]+","")
+        return text:match("^desempacaste(.*)") or text:match("^desempaquetaste(.*)")
+            or text:match("^has desempacado(.*)") or text:match("^you unboxed(.*)")
+            or text:match("^you unpacked(.*)") or text:match("^you've unboxed(.*)")
+    end
     function dock.reward.isFruit(line)
         local stop=dock.reward.prefix(line)
         if not stop then return false end
@@ -1296,7 +1313,7 @@ function dock.reward.confirm(g,t,line)
     local r=dock.reward
     if r.pending and r.pending.g==g then r.pending=nil end
     if g.rewardAt and t-g.rewardAt<60 then
-        if line and math.abs(t-g.rewardAt)<=5 then dock.stats.roll(g,line) end
+        if line and math.abs(t-g.rewardAt)<=15 then dock.stats.roll(g,line) end
         return
     end
     if t<(g.lastSeen or 0)-2 then return end
@@ -1309,7 +1326,21 @@ function dock.reward.confirm(g,t,line)
     if line then dock.stats.roll(g,line) end
     if dock.clocks.notify then dock.clocks.notify("Zioles · "..g.id.." · "..duration(g.cycle),5) end
 end
-function dock.reward.notice(line,context,sent)
+function dock.reward.finishPack(key,t)
+    local r=dock.reward
+    local pack=r.unpacking
+    if not key or not pack or t-pack.t>12 then return end
+    r.unpacking=nil
+    r.newItem=nil
+    if r.lastPack and r.lastPack.key==key and t-r.lastPack.t<5 then return end
+    r.lastPack={key=key,t=t}
+    if pack.g then
+        r.confirm(pack.g,t,"you got "..key)
+    else
+        dock.stats.unpackFruit(key)
+    end
+end
+function dock.reward.notice(line,context,sent,source)
     local r,t=dock.reward,sent or now()
     local attempt=r.pending
     if attempt and now()-attempt.t>20 then r.pending=nil attempt=nil end
@@ -1317,7 +1348,8 @@ function dock.reward.notice(line,context,sent)
         if not attempt or t>=attempt.t-1 then r.clear(context) end
         return
     end
-    if not r.isFruit(line) then return end
+    local unpacked=r.unpackText(line)
+    if not unpacked and not r.isFruit(line) then return end
     local g
     if line:find("festive gacha") or line:find("festive winter gacha") or line:find("gacha festivo") or line:find("gacha de invierno") then
         g=dock.winter
@@ -1329,8 +1361,19 @@ function dock.reward.notice(line,context,sent)
         g=attempt.g
     elseif r.recent and t>=r.recent.t-1 and t-r.recent.t<=20 and not r.recent.offerVisible then
         g=r.recent.g
-    elseif r.receipt and math.abs(t-r.receipt.t)<=5 then
+    elseif r.receipt and math.abs(t-r.receipt.t)<=15 then
         g=r.receipt.g
+    end
+    if unpacked then
+        local key=r.fruitKey(unpacked)
+        if not key and unpacked:gsub("💰",""):gsub("🎉",""):gsub("…",""):find("%a") then
+            r.unpacking=nil
+            return true
+        end
+        r.unpacking={t=t,g=g,source=source,parent=source and source.Parent}
+        if not key and r.newItem and math.abs(t-r.newItem.t)<=3 then key=r.newItem.key end
+        r.finishPack(key,t)
+        return true
     end
     if not g or attempt and attempt.g~=g then return end
     r.confirm(g,t,line)
@@ -1703,20 +1746,24 @@ function dock.installStats()
     local function append(r)
         r.id=tostring(game.JobId):sub(1,48)..":"..math.floor(now()*1000)..":"..(#state.rows+1)
         table.insert(state.rows,r)
-        if state.share then pcall(submit,r) end
+        if state.share and r.kind~="fruit_unpack" then pcall(submit,r) end
         personal=nil
         if state.storage=="Local" then
             local ok=pcall(function() writefile(path,http:JSONEncode(state.rows)) end)
             if not ok then state.storage="Sin guardar" end
         end
     end
+    local function fruitName(key)
+        return key=="trex" and "T-Rex" or (key:gsub("^%l",string.upper))
+    end
+    function stats.unpackFruit(key)
+        append({kind="fruit_unpack",fruit=fruitName(key)})
+    end
     function stats.roll(g,line)
         if g.countedAt==g.rewardAt then return end
-        local item=line:sub(dock.reward.prefix(line)+1):gsub("^[%s:%-]+",""):gsub("^una? ",""):gsub("^an? ","")
-        item=item:gsub(" from .*$",""):gsub(" de zioles.*$",""):gsub(" del gacha.*$",""):gsub("[%[%]!'\"]","")
-        local key=prices.norm(item)
-        if not dock.reward.names[key] and not (prices.byName and prices.byName[key]) then return end
-        local name=key=="trex" and "T-Rex" or key:gsub("^%l",string.upper)
+        local key=dock.reward.fruitKey(line:sub(dock.reward.prefix(line)+1))
+        if not key then return end
+        local name=fruitName(key)
         g.countedAt=g.rewardAt
         append({kind="fruit_roll",fruit=name,gacha=g.id})
     end
@@ -1956,16 +2003,33 @@ function dock.installStats()
         if not personal then
             personal=aggregate(state.rows)
             personal[2]=counts(state.rows)
+            personal[3]={{},0}
+            for _,r in ipairs(state.rows) do
+                if type(r)=="table" and r.kind=="fruit_unpack" and valid(r.fruit) then
+                    add(personal[3],r.fruit,1)
+                end
+            end
         end
         actions(seaMode and "Ver frutas" or "Ver mar",available() and (state.share and "Dejar de compartir" or "Compartir datos") or nil)
         local cloud=community and community[state.mode]
         local show=cloud and cloud[2]>0
         local data=show and cloud or personal[state.mode]
         local source=show and "Comunidad" or "Local"
+        local packs=personal[3][2]
+        local onlyPacks=not seaMode and data[2]==0 and packs>0
         local detail=seaMode and averages(data.seconds,data.studs,data.intervals) or "Normal + festivo"
+        if onlyPacks then
+            detail="Sin gacha confirmado"
+        elseif not seaMode and packs>0 then
+            detail="Giros y "..packs.." desempaques locales"
+        end
         local origin=not available() and "Solo local" or offline and "Sin conexión" or reading and "Consultando" or state.share and (#queue>0 and "Pendientes "..#queue or status~="" and status or "Compartiendo") or "Solo lectura"
-        hero(seaMode and "Entre eventos" or "Giros combinados",detail,source.." · "..data[2],origin,seaMode and purple or mint)
-        display(data,source)
+        hero(seaMode and "Entre eventos" or onlyPacks and "Desempaques" or "Giros combinados",
+            detail,source.." · "..(onlyPacks and packs or data[2]),origin,seaMode and purple or mint)
+        if not seaMode and personal[3][2]>0 then
+            display(personal[3],"Desempaques locales")
+        end
+        if data[2]>0 or seaMode or personal[3][2]==0 then display(data,source) end
         if show and personal[state.mode][2]>0 then display(personal[state.mode],"Local") end
         if not seaMode and shared then display(shared[1],"AtlasResultados") end
         if not state.share and available() then return "Compartir envía giros, evento, mar, segundos y studs a Atlas. Solo durante esta sesión." end
@@ -1978,6 +2042,7 @@ dock.installStats()
 -- candidatos. No se consulta el mapa ni se hace una petición al servidor.
 do
     local watched,candidates={},{}
+    local freshNames=setmetatable({},{__mode="k"})
     local queued=false
     local function changedSoon()
         dock.clocks.dirty=true
@@ -1992,6 +2057,7 @@ do
         end)
     end
     local function remove(o)
+        freshNames[o]=nil
         local recent=dock.reward.recent
         if recent and recent.offerVisible==o then recent.offerVisible=nil end
         if watched[o] then clear(watched[o]) watched[o]=nil end
@@ -2007,7 +2073,16 @@ do
         if #s<=90 and o:IsA("TextLabel") and dock.stats.identify(s) and visibleBanner(o,false) then
             dock.stats.encounter(s)
         end
-        if dock.reward.offer(s) or s:find("zioles",1,true) or s:find("gacha",1,true) or s:find("fruta aleatori",1,true)
+        if o:IsA("TextLabel") and #s<=80 and (s:find("fruta ",1,true) or s:find(" fruit",1,true)) then
+            local key=dock.reward.fruitKey(s)
+            if key and o.Parent~=gui then freshNames[o]={key=key,t=now()} end
+        end
+        local pack=dock.reward.unpacking
+        if pack and now()-pack.t<=12 and o:IsA("TextLabel") and (o==pack.source or o.Parent==pack.parent)
+            and visibleBanner(o,true) then
+            dock.reward.finishPack(dock.reward.fruitKey(s),now())
+        end
+        if dock.reward.unpackText(s) or dock.reward.offer(s) or s:find("zioles",1,true) or s:find("gacha",1,true) or s:find("fruta aleatori",1,true)
             or s:find("random fruit",1,true) or dock.reward.action(s) or dock.reward.prefix(s) or dock.reward.failed(s)
             or s:find("present") or s:find("regalos") or s:find("gift") or s:find("luna llena") or s:find("full moon")
             or s:find("fruit") and s:find("spawn") or s:find("fruta") and (s:find("aparec") or s:find("natural"))
@@ -2189,8 +2264,18 @@ do
                     trackAction(o,state,line,context,dialog)
                     if type(context)=="string" and line:match("^%d") then
                         dock.clocks.world(context.." "..line)
-                    elseif fresh and o:IsA("TextLabel") and dock.reward.notice(line,context) then
+                    elseif fresh and o:IsA("TextLabel") and dock.reward.notice(line,context,nil,o) then
                         -- El aviso puede estar fuera del diálogo o llegar cuando ya se cerró.
+                        local pack=dock.reward.unpacking
+                        if pack and pack.source==o and pack.parent~=gui then
+                            for label,item in pairs(freshNames) do
+                                if label.Parent==pack.parent and now()-item.t<=1 and visibleBanner(label,true)
+                                    and dock.reward.fruitKey(visibleBanner(label,true))==item.key then
+                                    dock.reward.finishPack(item.key,now())
+                                    break
+                                end
+                            end
+                        end
                     elseif o:IsA("TextLabel") and success(line,context,dialog) then
                         dock.reward.confirm(context,now())
                     elseif type(context)=="string" or not line:find("%d") or not dock.roll.observe(line,context) then
@@ -2211,11 +2296,17 @@ do
                 if owned[item] or not item:IsA("Tool") then return end
                 owned[item]=true
                 local r,t=dock.reward,now()
-                local a=r.pending
-                if not a or t-a.t>12 or item:GetAttribute("Dropped")==true then return end
+                if item:GetAttribute("Dropped")==true then return end
                 local name=dock.roll.clean(item.Name)
-                if not r.names[prices.norm(name)] then return end
-                r.confirm(a.g,t,"you got "..name)
+                local key=r.fruitKey(name)
+                if not key then return end
+                r.newItem={key=key,t=t}
+                local a=r.pending or r.receipt
+                if a and t-a.t<=12 then
+                    r.confirm(a.g,t,"you got "..name)
+                elseif r.unpacking then
+                    r.finishPack(key,t)
+                end
             end)
         end
         if player.FindFirstChildOfClass then
@@ -3031,7 +3122,7 @@ do
         end
         put(panel.caption,a) put(panel.hint,b)
         tint(panel.caption,src=="Sin datos" and sky or color)
-        return "Atlas 6.2 · "..memory.label.." · ≈ indica una estimación."
+        return "Atlas 6.2.1 · "..memory.label.." · ≈ indica una estimación."
     end
 end
 dock.screens={dock.home,function(t) return mapPage(false,t,true) end,dock.moonPage,dock.eventsPage,dock.shopPage,function(t) return mapPage(true,t,true) end,prices.view,dock.clocks.view,dock.stats.view}
