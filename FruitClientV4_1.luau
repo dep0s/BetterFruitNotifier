@@ -1,4 +1,4 @@
--- Fruit Atlas 5.4 • Entrada de habilidades y pausa de combate.
+-- Fruit Atlas 5.5 • Navegación autónoma y Timón Atlas para Windows.
 -- En Studio usa un LocalScript en StarterPlayerScripts y una copia como Script
 -- en ServerScriptService con HTTP habilitado para compartir la consulta web.
 local function startAtlas(previous)
@@ -923,6 +923,7 @@ local function colorOf(source)
     return source=="Servidor" and mint or (source=="Manual" or source=="Estimado" or source=="Preliminar" or source=="Aviso ≈" or source=="Calendario ≈" or source=="Memoria ≈") and gold or dim
 end
 local function actions(a,b)
+    if page~=9 then actionA.BackgroundColor3=raised tint(actionA,ink) end
     actionA.Visible=a~=nil actionB.Visible=b~=nil
     if a then put(actionA,a) end
     if b then put(actionB,b) end
@@ -2559,7 +2560,7 @@ do
         end
         put(panel.caption,a) put(panel.hint,b)
         tint(panel.caption,src=="Sin datos" and sky or color)
-        return "Atlas 5.4 · "..memory.label.." · ≈ indica una estimación."
+        return "Atlas 5.5 · "..memory.label.." · ≈ indica una estimación."
     end
 end
 dock.screens={dock.home,function(t) return mapPage(false,t,true) end,dock.moonPage,dock.eventsPage,dock.shopPage,function(t) return mapPage(true,t,true) end,prices.view,dock.clocks.view}
@@ -2824,7 +2825,7 @@ function dock.nav.install()
     n.mode,n.range,n.level=1,2,5
     if previous then
         n.mode,n.range,n.level=previous.mode,previous.range,previous.level
-        n.base,n.manual=previous.base,previous.manual
+        n.base,n.manual,n.windows=previous.base,previous.manual,previous.windows
     end
     n.reason="Se detiene al detectar cualquier objetivo marcado."
     n.controls=frame(window,10,102,362,94,bg,0)
@@ -2834,6 +2835,7 @@ function dock.nav.install()
     local rangeBtn=button(n.controls,0,34,115,27,"")
     local levelBtn=button(n.controls,120,34,117,27,"")
     local driverBtn=button(n.controls,242,34,120,27,"")
+    driverBtn.Name="Motor"
     for _,b in ipairs({modeBtn,targetBtn,rangeBtn,levelBtn,driverBtn}) do b.TextSize=12 end
     targetBtn.Name="AllTargets"
     for i,name in ipairs(targets) do
@@ -2848,10 +2850,32 @@ function dock.nav.install()
     n.halt.Visible=false
     n.halt.ZIndex=20
     outline(n.halt)
+    -- Indicador de giro visible. Timón solo sigue sus luces mientras se actualicen.
+    n.halt.AutoButtonColor=false
+    local strip=frame(n.halt,0,32,224,16,bg,6)
+    strip.ZIndex=21
+    strip.Visible=false
+    local lamps={}
+    local on,off=hex("36EDB5"),hex("304160")
+    local pulseA,pulseB=hex("FFBF3C"),hex("42B5FF")
+    frame(strip,7,3,14,10,hex("BB81FF"),3).ZIndex=22
+    for i=1,3 do
+        lamps[i]=frame(strip,26+(i-1)*60,3,52,10,off,3)
+        lamps[i].ZIndex=22
+    end
+    local pulse=frame(strip,203,3,14,10,pulseA,3)
+    pulse.ZIndex=22
+    n.strip=strip
     local function dash()
         n.halt.Position=UDim2.new(.5,0,0,screen.AbsoluteSize.X<500 and 39 or 5)
         if n.running then
-            put(n.halt,(n.guide and "FIN GUÍA" or "PARAR").."  ·  "..(n.hint or modes[n.mode]))
+            local status=n.external and not n.progress and "Timón Windows · F8" or n.hint or modes[n.mode]
+            put(n.halt,(n.manual and "FIN GUÍA" or "PARAR").."  ·  "..status)
+            strip.Visible=n.external and n.lamp~=nil
+            if strip.Visible then
+                for i=1,3 do lamps[i].BackgroundColor3=i==n.lamp and on or off end
+                pulse.BackgroundColor3=n.pulse and pulseA or pulseB
+            end
         end
     end
     listen(screen:GetPropertyChangedSignal("AbsoluteSize"),dash)
@@ -2957,12 +2981,13 @@ function dock.nav.install()
         if n.inputs then clear(n.inputs) end
         neutral()
         n.running=false
+        strip.Visible=false
         n.power,n.turn=0,0
         n.seat,n.human,n.params=nil,nil,nil
         n.reason=why or "Control manual"
         n.halt.Visible=false
         if silent and alive and page==9 then
-            put(actionA,n.guide and "Iniciar guía" or "Iniciar piloto")
+            put(actionA,n.manual and "Iniciar guía" or "Iniciar autónomo")
             put(actionB,"Fijar base")
         end
         if not silent and alive then
@@ -3063,26 +3088,61 @@ function dock.nav.install()
             local heading=bearing(seat.CFrame.LookVector)
             local speed=seat.AssemblyLinearVelocity
             n.speed=math.sqrt(speed.X^2+speed.Z^2)
+            if n.external then
+                -- En timones personalizados el personaje puede mirar hacia otro lado.
+                -- Medir el desplazamiento horizontal y usarlo como rumbo real.
+                local delta=p-n.samplePos
+                local travel=distance(p,n.samplePos)
+                if travel>=2 then
+                    n.bearing=bearing(delta)
+                    n.speed=travel/math.max(.05,t-n.sampleAt)
+                    n.samplePos,n.sampleAt=p,t
+                    if not n.progress and distance(p,n.start)>5 then
+                        n.progress=true
+                        if n.avatarGuide and n.mode~=5 then
+                            n.course=n.bearing
+                            n.finish=n.start+vec(n.course,ranges[n.range])
+                            if n.mode==2 then n.center=n.start+vec(n.course+math.pi/2,n.radius) end
+                        end
+                    end
+                end
+                heading=n.bearing or heading
+                if t>=n.nextPulse then n.pulse=not n.pulse n.nextPulse=t+.30 end
+            end
             if t>=n.nextSense then
                 n.nextSense=t+.35
                 local found=sense(seat)
                 if found then n.stop("Objetivo · "..targets[found]) return end
                 if n.hp and n.hp<=.30 then n.stop("Casco al 30 % o menos") return end
-                if not n.guide then
+                if n.external and not n.hp then n.stop("Se perdió la barra del barco") return end
+                if not n.guide or n.external then
                     if distance(p,n.lastPos)>5 then n.lastPos,n.moved=p,t end
-                    if t-n.moved>=4 then n.stop("Sin avance · Prueba Guía") return end
+                    if n.external and not n.progress then
+                        if t-n.moved>=15 then n.stop("Sin avance · Abre Timón 5.5 y pulsa F8") return end
+                    elseif t-n.moved>=4 then n.stop(n.external and "Sin avance · ruta detenida" or "Sin avance · selecciona Timón Windows") return end
                 end
             end
-            local aim,dist=route(p)
+            local aim,dist
+            if n.external and not n.progress and n.mode~=5 and not (n.mode==4 and n.zone and n.zone>n.level+1) then
+                aim,dist=heading,ranges[n.range]
+            else
+                aim,dist=route(p)
+            end
             if not aim then n.stop(dist) return end
             local err=wrap(aim-heading)
-            if n.mode==1 and math.abs(err)>2.95 and n.prefer then err=math.abs(err)*n.prefer end
+            -- Mantener el lado de giro al invertir la ruta aunque el rumbo cruce ±180°.
+            if math.abs(err)>2.55 then
+                n.turnSide=n.turnSide or n.prefer or (err>0 and 1 or -1)
+                err=math.abs(err)*n.turnSide
+            else
+                n.turnSide,n.prefer=nil,nil
+            end
             local detour,why
             -- Sin referencia del casco, la propia cubierta puede bloquear las sondas.
             if not n.avatarGuide then detour,why=avoid(p,heading,t) end
             if why then n.stop(why) return end
             if detour then err=detour*1.1 end
-            if not n.guide and math.abs(err)>.85 then
+            if (not n.guide or n.external and n.progress) and math.abs(err)>.85 then
                 if not n.turnStart or math.abs(wrap(heading-n.oldHeading))>.14 then
                     n.turnStart,n.oldHeading=t,heading
                 elseif t-n.turnStart>=3 then n.stop("Timón sin respuesta") return end
@@ -3091,8 +3151,10 @@ function dock.nav.install()
             n.power=detour and .32 or math.abs(err)>1 and .42 or math.abs(err)>.4 and .64 or .90
             if n.mode==5 and dist<120 then n.power=math.min(n.power,.30) end
             local steer=math.abs(err)<.10 and "Recto" or err>0 and "Derecha" or "Izquierda"
+            n.lamp=steer=="Recto" and 2 or err>0 and 3 or 1
             n.hint=detour and ("Evitar · "..steer) or (steer.." · "..math.floor(dist).." st")
             n.state=detour and "Esquivando" or n.returnAt and "Volviendo a la zona" or n.center and "En círculo" or modes[n.mode]
+            if n.external and not n.progress then n.state="Esperando avance" n.hint="Pulsa F8" end
             dash()
         end
         if not n.guide then
@@ -3113,13 +3175,18 @@ function dock.nav.install()
         params.IgnoreWater=true
         params.RespectCanCollide=true
         n.params=params
-        n.guide=n.manual or not seat:IsA("VehicleSeat") or n.guideOffered
+        n.external=not n.manual and (n.windows==true or not seat:IsA("VehicleSeat"))
+        if n.external and not n.hp then message("Timón Windows requiere la barra de vida del barco.") return end
+        n.guide=n.manual or n.external
         n.avatarGuide=seat.Name=="HumanoidRootPart"
         n.start=seat.Position
+        n.progress,n.bearing,n.lamp=false,nil,nil
+        n.pulse,n.nextPulse=false,0
+        n.samplePos,n.sampleAt=n.start,now()
         n.base=n.base or n.start
         n.course=bearing(seat.CFrame.LookVector)
         n.finish=n.start+vec(n.course,ranges[n.range])
-        n.back,n.evade,n.prefer,n.turnStart=false,nil,nil,nil
+        n.back,n.evade,n.prefer,n.turnStart,n.turnSide=false,nil,nil,nil,nil
         n.center,n.returnAt=nil,nil
         if n.mode==2 then
             n.radius=ranges[n.range]*.4
@@ -3176,12 +3243,15 @@ function dock.nav.install()
     adjust(levelBtn,"level",#levelNames)
     listen(driverBtn.Activated,function()
         if n.running then n.stop("Control manual") return end
-        if not n.manual and n.guideOffered then
-            message("Piloto sin acceso al timón. La guía solo indica el rumbo.")
-            refresh()
-            return
+        local seat=station(false)
+        if seat and seat:IsA("VehicleSeat") and not n.manual and not n.windows then
+            n.windows=true
+        elseif not n.manual then
+            n.manual=true
+            n.windows=false
+        else
+            n.manual,n.windows=false,false
         end
-        n.manual=not n.manual
         noticeUntil=0
         refresh()
     end)
@@ -3190,7 +3260,8 @@ function dock.nav.install()
     local function onKey(input)
         if not n.running then return end
         local code=input.KeyCode and input.KeyCode.Name
-        if code=="X" or code=="Z" or code=="C" or code=="V" or code=="F" or code=="Escape" or code=="Space" or (not n.guide and directions[code]) then
+        if code=="X" or code=="Z" or code=="C" or code=="V" or code=="F" or code=="Escape" or code=="Space" or (not n.guide and directions[code])
+            or n.external and (code=="S" or code=="Return" or code=="Slash" or code=="Tab") then
             -- Soltar el timón ya. La interfaz se actualizará en su ciclo normal.
             n.stop("Control manual",true)
         end
@@ -3212,14 +3283,15 @@ function dock.nav.install()
     dock.screens[9]=function()
         local seat=n.running and n.seat or preview()
         local limited=seat and not seat:IsA("VehicleSeat")
-        if not n.running then n.guideOffered=limited==true end
-        local guide=n.running and n.guide or not n.running and (limited or n.manual)
+        local external=n.running and n.external or not n.running and not n.manual and (limited or n.windows)
         local hp=n.hp and math.floor(100*n.hp).." %" or "s/d"
         local zone=n.zone and tostring(n.zone) or "s/d"
-        local state=n.running and n.state or not seat and "Sin timón" or limited and n.hp and "Barco · Solo guía" or guide and "Solo guía" or "Piloto disponible"
+        local state=n.running and n.state or not seat and "Sin timón" or n.manual and "Guía manual" or external and "Autónomo · Windows" or "Autónomo · Asiento"
         local base=n.base and seat and math.floor(distance(n.base,seat.Position)).." st" or "Sin fijar"
-        hero(state,"Peligro "..zone.."   ·   Casco "..hp,n.running and n.hint or base,n.running and (n.guide and "Guía" or "Piloto") or "Base",n.hp and n.hp<=.30 and red or sky)
-        actions(n.running and "Detener  ·  X" or guide and "Iniciar guía" or "Iniciar piloto",n.running and "Control manual" or "Fijar base")
+        hero(state,"Peligro "..zone.."   ·   Casco "..hp,n.running and n.hint or base,n.running and (external and "Timón Windows" or n.manual and "Guía" or "Piloto") or "Base",n.hp and n.hp<=.30 and red or sky)
+        actions(n.running and "Detener  ·  X" or n.manual and "Iniciar guía" or "Iniciar autónomo",n.running and "Control manual" or "Fijar base")
+        actionA.BackgroundColor3=n.running and red or n.manual and raised or mint
+        tint(actionA,n.running and bg or n.manual and ink or bg)
         put(modeBtn,"Ruta · "..modes[n.mode])
         local count=targetCount()
         put(targetBtn,"Objetivos "..count.."/3 · "..(count==3 and "Quitar todos" or "Marcar todos"))
@@ -3230,8 +3302,8 @@ function dock.nav.install()
         end
         put(rangeBtn,tostring(ranges[n.range]).." studs")
         put(levelBtn,n.mode==4 and levelNames[n.level] or "Elegir zona")
-        put(driverBtn,guide and "Guía" or "Piloto")
-        tint(driverBtn,guide and gold or mint)
+        put(driverBtn,n.manual and "Guía" or external and "Timón Windows" or "Piloto")
+        tint(driverBtn,n.manual and gold or mint)
         tint(levelBtn,n.mode==4 and sky or dim)
         local caption=n.mode==4 and (n.zone and "Al llegar al peligro elegido, gira en círculo." or "Sin nivel visible · avance limitado al tramo elegido.")
             or n.mode==2 and "Radio "..math.floor(ranges[n.range]*.4).." st · Centro a estribor."
@@ -3239,11 +3311,15 @@ function dock.nav.install()
             or n.mode==1 and "Ida y vuelta desde tu posición y rumbo iniciales."
             or "Avanza hasta el límite elegido y suelta el timón."
         if n.running then
+            if external then
+                if not n.progress then return "Abre Timón Atlas 5.5 antes de iniciar. Pulsa F8\nen Roblox si no preparaste la ruta en Windows." end
+                return "X para parar · Corte al 30 % del casco.\n"..(n.avatarGuide and "Sin sondas de obstáculos. Vigila la ruta." or caption)
+            end
             if n.avatarGuide then return "Tú conduces. Rumbo según tu personaje.\nSin detección de obstáculos. X para salir." end
             if n.guide then return "Guía visual · Tú conduces. Pulsa X para terminar." end
             return (n.hp and "Corte al 30 % del casco." or "Casco sin lectura.").." X para parar.\n"..caption
         end
-        if limited and n.hp then return "Barco detectado. Atlas no puede controlar el timón.\nLa guía indica el rumbo y tú conduces." end
+        if external then return "Abre Timón Atlas 5.5 y pulsa Preparar ruta.\nLuego pulsa Iniciar autónomo aquí." end
         return n.reason.."\n"..caption
     end
 end
@@ -3283,7 +3359,7 @@ listen(dock.pause.Activated,function()
     local n=dock.nav
     local options={sea=seaOverride,filter=filter,eco=eco,alerts=alerts,fruits=layers[2],gifts=layers[6],
         visits=visits,offer=prices.offer,moon=pinned,regional=regional.pinned,clocks=dock.clocks.pinned,
-        selected=n.selected,mode=n.mode,range=n.range,level=n.level,base=n.base,manual=n.manual}
+        selected=n.selected,mode=n.mode,range=n.range,level=n.level,base=n.base,manual=n.manual,windows=n.windows}
     screen.Enabled=false
     cleanup()
     screen:Destroy()
