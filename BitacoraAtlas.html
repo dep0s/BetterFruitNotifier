@@ -1,20 +1,24 @@
 <!doctype html>
 <html lang=es><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Atlas · Bitácora</title>
 <style>body{background:#091929;color:#ebf8ff;font:16px system-ui;max-width:850px;margin:auto;padding:20px}button,input,a{display:inline-block;background:#183650;color:inherit;border:1px solid #36556b;border-radius:9px;padding:10px;margin:3px}button,a{cursor:pointer}button:hover,#start{background:#57dfc2;color:#082033}button:disabled{opacity:.4}small,p{color:#aed0df}table{width:100%;text-align:left;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #234256}strong{color:#57dfc2}section{margin:20px 0}h2{font-size:18px}details{background:#10263b;border:1px solid #31506b;border-radius:14px;padding:16px;margin:16px 0}summary{cursor:pointer;font-size:19px;font-weight:bold}summary strong{display:inline-block;font-size:14px;margin-left:8px}details[open] summary{margin-bottom:18px}details>div{overflow:auto;max-height:300px}details a{margin-top:16px}td{overflow-wrap:anywhere}th{position:sticky;top:0;background:#183650}</style>
-<small>ATLAS / BITÁCORA LOCAL</small><h1>Frutas y mar</h1>
+<small>ATLAS / BITÁCORA LOCAL</small><h1>Frutas y mar</h1><details open><summary>Respaldo privado · GitHub</summary>
+<p id=status role=status>Solo local · Conecta GitHub para guardar en la nube.</p>
+<input type=password autocomplete=off id=pat placeholder="Token de acceso limitado" aria-label="Token de GitHub"><button id=connect>Conectar y sincronizar</button><button id=off>Desconectar</button>
+<p>Al conectar se respaldan ambos registros, incluido el historial anterior. Mantén esta pestaña abierta hasta ver la confirmación. Usa una sola pestaña a la vez. El token se olvida al cerrar.</p>
+<a target=_blank rel=noreferrer href="https://github.com/settings/personal-access-tokens/new?name=AtlasDatos&contents=write">Crear token limitado</a> <a target=_blank rel=noreferrer href="https://github.com/dep0s/AtlasDatos">Ver respaldo</a>
+<p>Selecciona Only select repositories → AtlasDatos y Contents → Read and write. No compartas el token. Para recuperar tus registros conecta una bitácora vacía.</p></details>
 <details open><summary>Registro de frutas <strong id=frutasCount></strong></summary><form id=spin><input id=fruit required maxlength=45 placeholder="Fruta obtenida" list=known><datalist id=known></datalist><button>Registrar giro</button></form>
 <p>Frecuencia observada por giro.</p><div><table><thead><tr><th>Fruta</th><th>Giros</th><th>Frecuencia</th></tr></thead><tbody id=frutasStats></tbody></table></div><h2>Historial</h2><div><table><thead><tr><th>Fecha y hora</th><th>Fruta obtenida</th></tr></thead><tbody id=frutasLog></tbody></table></div><a id=frutasCsv download=frutas.csv>Descargar registro CSV</a></details><details open><summary>Registro de eventos marinos <strong id=marCount></strong></summary><section><h2>Exploración · <strong id=clock></strong></h2><button id=start>Iniciar salida</button><button id=end>Finalizar</button><div id=quick></div><form id=sea><input id=eventName required maxlength=45 placeholder="Otro evento marino"><button>Registrar encuentro</button></form></section>
-<p>Se cuentan las salidas terminadas, incluso sin encuentros. El promedio mide el tiempo hasta el primer encuentro de cada tipo en las salidas donde apareció. Son frecuencias observadas.</p><div><table><thead><tr><th>Evento</th><th>Salidas</th><th>Frecuencia</th><th>Tiempo medio</th></tr></thead><tbody id=marStats></tbody></table></div><h2>Historial</h2><div><table><thead><tr><th>Fecha y hora</th><th>Registro</th><th>Tiempo de salida</th></tr></thead><tbody id=marLog></tbody></table></div><a id=marCsv download=mar.csv>Descargar registro CSV</a></details><p id=last></p><button id=undo>Deshacer último registro global</button><br><a id=csv download=atlas.csv>Descargar CSV combinado</a><a id=git target=_blank rel=noopener>Preparar tabla en GitHub</a><p>Registra cada resultado manualmente. Se guarda en este navegador. GitHub abre una copia pública del historial para que confirmes el commit. Si el historial es largo, sube el CSV descargado.</p>
-<script>
+<p>Se cuentan las salidas terminadas, incluso sin encuentros. El promedio mide el tiempo hasta el primer encuentro de cada tipo en las salidas donde apareció. Son frecuencias observadas.</p><div><table><thead><tr><th>Evento</th><th>Salidas</th><th>Frecuencia</th><th>Tiempo medio</th></tr></thead><tbody id=marStats></tbody></table></div><h2>Historial</h2><div><table><thead><tr><th>Fecha y hora</th><th>Registro</th><th>Tiempo de salida</th></tr></thead><tbody id=marLog></tbody></table></div><a id=marCsv download=mar.csv>Descargar registro CSV</a></details><p id=last></p><button id=undo>Deshacer último registro global</button><br><a id=csv download=atlas.csv>Descargar CSV combinado</a><p>Los resultados se introducen manualmente. El CSV incluye los dos registros.</p><script>
 const el=id=>document.getElementById(id),key='atlas-log-v1',rows=JSON.parse(localStorage.getItem(key)||'[]');let active=null,url;
 const time=s=>Math.floor(s/60)+':'+String(s%60).padStart(2,'0'),seconds=()=>active===null?0:Math.max(0,Math.floor((Date.now()-active)/1000));
 function add(kind,value=''){
  let name=value.trim().replace(/\s+/g,' ').toUpperCase();if(['Mar','Fruta'].includes(kind)&&!/^\p{L}/u.test(name))return alert('Escribe un nombre que empiece con una letra.');
  if((kind==='Mar'||kind==='Fin')&&active===null)return;
- const now=Date.now();rows.push([new Date(now).toISOString(),kind,name,kind==='Inicio'?now:kind==='Fruta'?'':active,kind==='Fruta'||kind==='Inicio'?0:seconds()]);render()}
+ const now=Date.now();rows.push([new Date(now).toISOString(),kind,name,kind==='Inicio'?now:kind==='Fruta'?'':active,kind==='Fruta'||kind==='Inicio'?0:seconds()]);changed()}
 el('spin').onsubmit=e=>{e.preventDefault();add('Fruta',el('fruit').value);el('fruit').value=''};
 el('sea').onsubmit=e=>{e.preventDefault();add('Mar',el('eventName').value);el('eventName').value=''};
-el('start').onclick=()=>add('Inicio');el('end').onclick=()=>add('Fin');el('undo').onclick=()=>{rows.pop();render()};
+el('start').onclick=()=>add('Inicio');el('end').onclick=()=>add('Fin');el('undo').onclick=()=>{if(rows.length){rows.pop();changed()}};
 for(const n of ['Sea Beast','Ship Raid','Terrorshark','Shark','Piranha','Fish Crew','Mirage Island','Kitsune Island','Frozen Dimension','Prehistoric Island']){let b=document.createElement('button');b.textContent=n;b.onclick=()=>add('Mar',n);el('quick').append(b)}
 function tick(){el('clock').textContent=active===null?'En puerto':time(seconds())}
 function render(){localStorage.setItem(key,JSON.stringify(rows));const trips=new Set(),fruit=new Map(),events=new Map();let spins=0;active=null;
@@ -35,6 +39,39 @@ function render(){localStorage.setItem(key,JSON.stringify(rows));const trips=new
  for(const [n,c] of fruit){line('frutasStats',[n,...rate(c,spins)]);el('known').append(new Option(n,n))}
  for(const [n,m] of events)line('marStats',[n,...rate(m.size,trips.size),time(Math.round([...m.values()].reduce((a,b)=>a+b,0)/m.size))]);
  const data='fecha_utc,tipo,nombre,salida,segundos_desde_inicio\n'+rows.map(row=>row.map(v=>'"'+String(v).replaceAll('"','""')+'"').join(',')).join('\n');if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(new Blob([data],{type:'text/csv;charset=utf-8'}));el('csv').href=url;
- const link='https://github.com/dep0s/BetterFruitNotifier/new/main?filename=datos/atlas-'+Date.now()+'.csv&value='+encodeURIComponent(data);el('git').hidden=false;if(link.length<7500&&rows.length)el('git').href=link;else el('git').removeAttribute('href');el('git').style.display=el('git').hasAttribute('href')?'inline-block':'none'}
+}
+const root='https://api.github.com/repos/dep0s/AtlasDatos',file='/contents/bitacora.json';
+let knownSha=localStorage.getItem(key+'-sha'),token='',busy=false,timer,revision=0,pending=false,paused=false;
+const statusText=s=>el('status').textContent=s;
+function schedule(ms=1200){clearTimeout(timer);if(!token||paused)return;pending=true;statusText('Pendiente de respaldo en GitHub…');timer=setTimeout(sync,ms)}
+function encode(s){let b='';for(const c of new TextEncoder().encode(s))b+=String.fromCharCode(c);return btoa(b)}
+function decode(s){return new TextDecoder().decode(Uint8Array.from(atob(s),c=>c.charCodeAt(0)))}
+function stopSync(message){paused=true;clearTimeout(timer);statusText(message)}
+async function api(path,body){const res=await fetch(root+path,{method:body?'PUT':'GET',headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json',...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store',credentials:'omit',redirect:'error',signal:AbortSignal.timeout(20000)});
+ if(res.status===404&&path===file&&!body)return null;
+ if(!res.ok)throw Error(String(res.status));return res.json()}
+async function sync(){if(!token||busy||paused)return;busy=true;el('connect').disabled=el('off').disabled=true;const rev=revision;statusText('Comprobando respaldo privado…');
+ try{
+ const meta=await api('');if(meta.private!==true||meta.full_name!=='dep0s/AtlasDatos')return stopSync('Destino incorrecto o público. Respaldo detenido.');
+ const remote=await api(file);if(rev!==revision)return;
+ const sha=remote?.sha||'',base=knownSha;let other=[];
+ if(remote){try{other=JSON.parse(decode(remote.content));if(!Array.isArray(other)||!other.every(r=>Array.isArray(r)&&r.length===5&&typeof r[0]==='string'&&['Inicio','Fin','Fruta','Mar'].includes(r[1])&&typeof r[2]==='string'&&(r[3]===''||Number.isSafeInteger(r[3]))&&Number.isSafeInteger(r[4])))throw Error()}catch{return stopSync('Copia ilegible o demasiado grande. No se ha sustituido.')}}
+ const snapshot=JSON.stringify(rows),saved=JSON.stringify(other);let next=sha;
+ if(snapshot!==saved){
+ const prefix=(a,b)=>a.length<=b.length&&a.every((r,i)=>JSON.stringify(r)===JSON.stringify(b[i]));
+ if((!rows.length&&!base||base!==sha)&&prefix(rows,other)){
+ localStorage.setItem(key,saved);rows.length=0;for(const row of other)rows.push(row);render();
+ }else{
+ if((base!==sha&&(!prefix(other,rows)||base))||(!remote&&base))return stopSync('Conflicto entre historiales. Se conservaron ambas versiones. Descarga el CSV antes de continuar.');
+ const content=encode(snapshot);if(content.length>1250000)return stopSync('Historial demasiado grande. Descarga el CSV.');
+ const result=await api(file,{message:'Actualizar bitácora de Atlas',content,...(sha?{sha}:{})});next=result.content.sha;
+ }}
+ localStorage.setItem(key+'-sha',next);knownSha=next;if(rev===revision){pending=false;statusText((next?'Guardado en GitHub · '+rows.length+' registros · ':'Conectado · Sin registros · ')+new Date().toLocaleTimeString())}
+ }catch(e){if(['401','403','404'].includes(e.message))stopSync('Sin acceso al respaldo. Revisa el token y sus permisos.');else if(e.message==='422')stopSync('GitHub rechazó el cambio. Conserva tu CSV.');else{schedule(30000);statusText('Respaldo pendiente. Nuevo intento en 30 segundos.')}}
+ finally{busy=false;el('connect').disabled=el('off').disabled=false;if(rev!==revision)schedule()}}
+el('connect').onclick=()=>{const value=el('pat').value.trim();el('pat').value='';if(value)token=value;if(!token)return statusText('Introduce tu token de GitHub.');paused=false;schedule(0)};
+el('off').onclick=()=>{token='';el('pat').value='';clearTimeout(timer);statusText('Desconectado · Solo guardado local.')};
+function changed(){revision++;render();if(!token)statusText('Solo local · Respaldo pendiente.');else schedule()}
+window.addEventListener('online',()=>{if(pending)schedule(0)});window.addEventListener('beforeunload',e=>{if(token&&(busy||pending)){e.preventDefault();e.returnValue=''}});
 render();setInterval(tick,500)
 </script></html>
