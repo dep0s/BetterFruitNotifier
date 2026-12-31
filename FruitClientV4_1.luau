@@ -1,4 +1,4 @@
--- Fruit Atlas 6.1.1
+-- Fruit Atlas 6.2
 -- Los eventos marinos se guardan localmente. Solo AtlasSync en el equipo del
 -- propietario sincroniza los CSV de encuentros. No se incluyen claves de GitHub.
 -- En Studio usa un LocalScript en StarterPlayerScripts y una copia como Script
@@ -1277,7 +1277,7 @@ do
     end
     local names={}
     for _,id in pairs(prices.aliases) do names[id]=true end
-    for id in ("magma portal trex gas yeti dragon"):gmatch("%S+") do names[id]=true end
+    for id in ("magma portal trex gas yeti dragon kitsune control leopard falcon barrier chop rumble"):gmatch("%S+") do names[id]=true end
     dock.reward.names=names
     function dock.reward.isFruit(line)
         local stop=dock.reward.prefix(line)
@@ -1651,9 +1651,59 @@ function dock.installStats()
         end
     end
     local personal,shared,rawSeen,invalid,nextCheck=nil,nil,nil,false,0
+    -- El servicio recibe únicamente resultados nuevos tras activar Compartir.
+    local endpoint="https://atlas-encuentros-v62.tlas-eploy62.workers.dev" -- ATLAS_API
+    local transport=request or http_request
+    local queue=state.queue or {}
+    state.queue=queue
+    local busy,nextSync,nextRead=false,0,0
+    local community,status=nil,""
+    local function available()
+        return endpoint~="" and type(transport)=="function"
+    end
+    local function submit(r)
+        if not state.share or not available() then return end
+        local uid=r.uid or http:GenerateGUID(false):gsub("-",""):lower()
+        local payload={id=uid,sea=r.sea or 0,event=r.event or "fruit_"..prices.norm(r.fruit),
+            seconds=r.seconds,studs=r.studs,repeat_seconds=r.repeat_seconds,repeat_studs=r.repeat_studs}
+        if #queue>=100 then table.remove(queue,1) end
+        table.insert(queue,payload)
+        stats.sync(now())
+    end
+    function stats.sync(t)
+        if busy or not available() or not state.share or not queue[1] or t<nextSync then return end
+        busy=true
+        local payload=queue[1]
+        task.spawn(function()
+            local ok,code=pcall(function()
+                local res=transport({Url=endpoint.."/events",Method="POST",Headers={["Content-Type"]="application/json"},
+                    Body=http:JSONEncode(payload)})
+                return tonumber(res.StatusCode)
+            end)
+            if queue[1]==payload then
+                if ok and (code==200 or code==422) then
+                    table.remove(queue,1)
+                    status=code==200 and "Enviado" or "Dato rechazado"
+                    nextRead=0
+                    nextSync=now()+1
+                else
+                    nextSync=now()+30
+                    status="Reintentando"
+                end
+            end
+            busy=false
+        end)
+    end
+    function stats.toggle()
+        if not available() then return end
+        state.share=not state.share
+        if not state.share then table.clear(queue) end
+        status=""
+    end
     local function append(r)
         r.id=tostring(game.JobId):sub(1,48)..":"..math.floor(now()*1000)..":"..(#state.rows+1)
         table.insert(state.rows,r)
+        if state.share then pcall(submit,r) end
         personal=nil
         if state.storage=="Local" then
             local ok=pcall(function() writefile(path,http:JSONEncode(state.rows)) end)
@@ -1724,7 +1774,7 @@ function dock.installStats()
         local dist=motion.pos and math.sqrt((pos.X-motion.pos.X)^2+(pos.Z-motion.pos.Z)^2) or 0
         local n=sea()
         if seat~=motion.seat or dt>3 or dt<0 or dist>500*dt+25 or n~=motion.sea then
-            motion={seat=seat,studs=0,sea=n}
+            motion={seat=seat,studs=0,sea=n,marks={}}
         else
             motion.studs=motion.studs+dist
         end
@@ -1754,9 +1804,17 @@ function dock.installStats()
         stats.sample(t)
         if motion.anchor and t>motion.anchor then
             r.seconds=math.floor((t-motion.anchor)*10+.5)/10
-            r.studs=math.floor(motion.studs+.5)
+            r.studs=math.floor(motion.studs-motion.offset+.5)
         end
-        if motion.seat then motion.anchor,motion.studs=t,0 end
+        if motion.seat then
+            local mark=motion.marks[id]
+            if mark and t-mark.t<=86400 then
+                r.repeat_seconds=math.floor((t-mark.t)*10+.5)/10
+                r.repeat_studs=math.floor(motion.studs-mark.studs+.5)
+            end
+            motion.marks[id]={t=t,studs=motion.studs}
+            motion.anchor,motion.offset=t,motion.studs
+        end
         r.queued=enqueue(r)
         append(r)
     end
@@ -1783,37 +1841,84 @@ function dock.installStats()
     end
     local nextBind=0
     function stats.tick(t)
+        if state.share then stats.sync(t) end
         stats.sample(t)
         if t>=nextBind then nextBind=t+10 bind() end
     end
     bind()
     function stats.switch() state.mode=3-state.mode end
+    local function empty()
+        return {{ {},0 },{ {},0,intervals=0,seconds=0,studs=0 }}
+    end
+    local function add(data,name,count,r)
+        local entry=data[1][name] or {n=0,s=0,d=0,k=0}
+        data[1][name]=entry
+        data[2]=data[2]+count
+        entry.n=entry.n+count
+        if not r then return end
+        if r.seconds and r.seconds>0 and r.studs then
+            data.intervals=data.intervals+(r.intervals or 1)
+            data.seconds=data.seconds+r.seconds
+            data.studs=data.studs+r.studs
+        end
+        if r.repeat_seconds and r.repeat_seconds>0 and r.repeat_studs then
+            entry.k=entry.k+(r.repeats or 1)
+            entry.s=entry.s+r.repeat_seconds
+            entry.d=entry.d+r.repeat_studs
+        end
+    end
     local function counts(records)
-        local map,n={},0
+        local data=empty()[2]
         local seen={}
+        for _,r in ipairs(records) do
+            if type(r)=="table" and r.kind=="sea_event" and labels[r.event] and not seen[r.uid] then
+                add(data,labels[r.event],1,r)
+                if r.uid then seen[r.uid]=true end
+            end
+        end
         if type(readfile)=="function" then
             local ok,csv=pcall(readfile,"AtlasMar.csv")
             if ok and type(csv)=="string" then
-                for uid,id in csv:gmatch("([0-9a-f]+),([a-z]+),") do
+                for uid,id,s,d in csv:gmatch("([0-9a-f]+),([a-z]+),[0-3],([%d%.]*),(%d*)") do
                     if #uid==32 and labels[id] and not seen[uid] then
                         seen[uid]=true
-                        local name=labels[id]
-                        map[name]={n=(map[name] and map[name].n or 0)+1}
-                        n=n+1
+                        add(data,labels[id],1,{seconds=tonumber(s),studs=tonumber(d)})
                     end
                 end
             end
         end
-        for _,r in ipairs(records) do
-            if type(r)=="table" and r.kind=="sea_event" and labels[r.event] and not seen[r.uid] then
-                local name=labels[r.event]
-                local entry=map[name] or {n=0}
-                entry.n=entry.n+1
-                map[name]=entry
-                n=n+1
-            end
-        end
-        return {map,n}
+        return data
+    end
+    local reading,offline=false,false
+    local function refreshCloud(t)
+        if reading or not available() or t<nextRead then return end
+        reading=true
+        nextRead=t+60
+        task.spawn(function()
+            local ok,result=pcall(function()
+                local res=transport({Url=endpoint.."/stats",Method="GET"})
+                assert(tonumber(res.StatusCode)==200 and #res.Body<64000)
+                local info=http:JSONDecode(res.Body)
+                assert(info.version==1 and type(info.rows)=="table")
+                local totals=empty()
+                for _,r in ipairs(info.rows) do
+                    if labels[r.event] then
+                        add(totals[2],labels[r.event],r.hits,r)
+                    elseif r.event:match("^fruit_%a+$") then
+                        local key=r.event:sub(7)
+                        add(totals[1],key=="trex" and "T-Rex" or key:gsub("^%l",string.upper),r.hits)
+                    end
+                end
+                return totals
+            end)
+            if ok then community=result end
+            offline=not ok
+            reading=false
+        end)
+    end
+    local function averages(s,d,k)
+        if not k or k==0 then return "Sin tramos completos" end
+        return duration(s/k).." · "..math.floor(d/k+.5).." studs · n="..k
     end
     local function display(data,label)
         local map,n=data[1],data[2]
@@ -1830,11 +1935,13 @@ function dock.installStats()
             local entry=map[name]
             local pct=entry.n*100/n
             local sub=label.." · "..entry.n.." de "..n
+            if state.mode==2 then sub=label.." · "..averages(entry.s,entry.d,entry.k) end
             row(name,sub,pct<.005 and "<0.005%" or string.format("%.2f%%",pct),state.mode==2 and purple or mint)
         end
     end
     function stats.view(t)
         local seaMode=state.mode==2
+        refreshCloud(t)
         if t>=nextCheck then
             nextCheck=t+2
             local feed=RS:FindFirstChild("AtlasResultados")
@@ -1850,18 +1957,20 @@ function dock.installStats()
             personal=aggregate(state.rows)
             personal[2]=counts(state.rows)
         end
-        actions(seaMode and "Ver frutas" or "Ver mar")
-        if seaMode then
-            local data=personal[2]
-            hero("Eventos marinos","Entre encuentros detectados",tostring(data[2]),"Muestra",purple)
-            display(data,"Encuentros")
-            return "Porcentaje del total observado. No predice el siguiente evento."
-        end
-        hero("Giros combinados","Normal + festivo · "..personal[1][2],state.storage,"Mi muestra",mint)
-        display(personal[1],"Mi historial")
-        if invalid then row("Fuente inválida",shared and "Última muestra válida" or "Sin datos externos","!",gold) end
-        if shared then display(shared[1],"AtlasResultados") end
-        return "Frecuencias observadas de giros con nombre. No son tasas oficiales ni apariciones naturales."
+        actions(seaMode and "Ver frutas" or "Ver mar",available() and (state.share and "Dejar de compartir" or "Compartir datos") or nil)
+        local cloud=community and community[state.mode]
+        local show=cloud and cloud[2]>0
+        local data=show and cloud or personal[state.mode]
+        local source=show and "Comunidad" or "Local"
+        local detail=seaMode and averages(data.seconds,data.studs,data.intervals) or "Normal + festivo"
+        local origin=not available() and "Solo local" or offline and "Sin conexión" or reading and "Consultando" or state.share and (#queue>0 and "Pendientes "..#queue or status~="" and status or "Compartiendo") or "Solo lectura"
+        hero(seaMode and "Entre eventos" or "Giros combinados",detail,source.." · "..data[2],origin,seaMode and purple or mint)
+        display(data,source)
+        if show and personal[state.mode][2]>0 then display(personal[state.mode],"Local") end
+        if not seaMode and shared then display(shared[1],"AtlasResultados") end
+        if not state.share and available() then return "Compartir envía giros, evento, mar, segundos y studs a Atlas. Solo durante esta sesión." end
+        return seaMode and "Cada fila mide el regreso del mismo evento. n = tramos válidos. Frecuencia observada."
+            or "Frecuencias observadas de giros con nombre. No son tasas oficiales ni apariciones naturales."
     end
 end
 dock.installStats()
@@ -2922,7 +3031,7 @@ do
         end
         put(panel.caption,a) put(panel.hint,b)
         tint(panel.caption,src=="Sin datos" and sky or color)
-        return "Atlas 6.1.1 · "..memory.label.." · ≈ indica una estimación."
+        return "Atlas 6.2 · "..memory.label.." · ≈ indica una estimación."
     end
 end
 dock.screens={dock.home,function(t) return mapPage(false,t,true) end,dock.moonPage,dock.eventsPage,dock.shopPage,function(t) return mapPage(true,t,true) end,prices.view,dock.clocks.view,dock.stats.view}
@@ -3149,7 +3258,7 @@ listen(actionB.Activated,function()
     elseif page==8 then
         dock.clocks.pinned=not dock.clocks.pinned
         memory.put("Pin",dock.clocks.pinned and 1 or nil)
-    elseif page==9 then return
+    elseif page==9 then dock.stats.toggle()
     else alerts=not alerts if not alerts then noticeUntil=0 end end
     update()
 end)
