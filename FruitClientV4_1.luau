@@ -1,4 +1,6 @@
--- Fruit Atlas 5.8 • Búsqueda de Dungeon y diagnóstico de movimiento.
+-- Fruit Atlas 6.1
+-- Los eventos marinos se guardan localmente. Solo AtlasSync en el equipo del
+-- propietario sincroniza los CSV de encuentros. No se incluyen claves de GitHub.
 -- En Studio usa un LocalScript en StarterPlayerScripts y una copia como Script
 -- en ServerScriptService con HTTP habilitado para compartir la consulta web.
 local function startAtlas(previous)
@@ -808,9 +810,9 @@ local function outline(o) new("UIStroke",o,{Color=hex("37415E"),Thickness=1,Appl
 -- Barra de acceso directo. Los dos botones + solo controlan las listas.
 local layers={[2]=false,[6]=false}
 if previous then layers[2],layers[6]=previous.fruits,previous.gifts end
-local tabNames={"Inicio","Frutas","Luna","Eventos","Tienda","Regalos","Precios","Zioles","Navegar"}
+local tabNames={"Inicio","Frutas","Luna","Eventos","Tienda","Regalos","Precios","Zioles","Estadísticas"}
 local tabs,more={},{}
-local dock={folded=false,nav={labels={}}}
+local dock={folded=false}
 local bar=frame(screen,0,0,138,374,bg,12)
 bar.BackgroundTransparency=1
 bar.AnchorPoint=Vector2.new(1,0)
@@ -839,7 +841,7 @@ for pos,i in ipairs({1,2,4,6,5,3,7,8,9}) do
     local width=wide and 100 or 84
     local tile=frame(bar,wide and 0 or 46,y,wide and 138 or 92,38,bg,11)
     tabs[i]=button(tile,wide and 34 or 4,3,width,32,tabNames[i],card)
-    tabs[i].TextSize=13
+    tabs[i].TextSize=i==9 and 11 or 13
     if wide then
         more[i]=button(tile,3,3,28,32,"+",raised)
         more[i].TextSize=18
@@ -923,7 +925,7 @@ local function colorOf(source)
     return source=="Servidor" and mint or (source=="Manual" or source=="Estimado" or source=="Preliminar" or source=="Aviso ≈" or source=="Calendario ≈" or source=="Memoria ≈") and gold or dim
 end
 local function actions(a,b)
-    if page~=9 then actionA.BackgroundColor3=raised tint(actionA,ink) end
+    actionA.BackgroundColor3=raised tint(actionA,ink)
     actionA.Visible=a~=nil actionB.Visible=b~=nil
     if a then put(actionA,a) end
     if b then put(actionB,b) end
@@ -1258,6 +1260,7 @@ do
     local names={}
     for _,id in pairs(prices.aliases) do names[id]=true end
     for id in ("magma portal trex gas yeti dragon"):gmatch("%S+") do names[id]=true end
+    dock.reward.names=names
     function dock.reward.isFruit(line)
         local stop=dock.reward.prefix(line)
         if not stop then return false end
@@ -1271,14 +1274,19 @@ do
         return names[prices.norm(item)]==true
     end
 end
-function dock.reward.confirm(g,t)
+function dock.reward.confirm(g,t,line)
     local r=dock.reward
     if r.pending and r.pending.g==g then r.pending=nil end
-    if g.rewardAt and t-g.rewardAt<60 or t<(g.lastSeen or 0)-2 then return end
+    if g.rewardAt and t-g.rewardAt<60 then
+        if line and math.abs(t-g.rewardAt)<=5 then dock.stats.roll(g,line) end
+        return
+    end
+    if t<(g.lastSeen or 0)-2 then return end
     if g.at and g.at>t+60 then return end
     g.rewardAt=t
     g.lastSeconds,g.lastSeen=nil,t
     dock.roll.save(g,t+g.cycle,"Estimado")
+    if line then dock.stats.roll(g,line) end
     if dock.clocks.notify then dock.clocks.notify("Zioles · "..g.id.." · "..duration(g.cycle),5) end
 end
 function dock.reward.notice(line,context,sent)
@@ -1301,7 +1309,7 @@ function dock.reward.notice(line,context,sent)
         g=attempt.g
     end
     if not g or attempt and attempt.g~=g then return end
-    r.confirm(g,t)
+    r.confirm(g,t,line)
     return true
 end
 function dock.roll.clean(text)
@@ -1543,7 +1551,7 @@ local function visibleBanner(o,dialog)
             or pos.X>=screen.AbsoluteSize.X or pos.Y>=screen.AbsoluteSize.Y) then return end
         local line=o.ContentText
         if not line or line=="" then line=o.Text end
-        if line and #line<=360 and (#line>=3 or dialog=="sea" and #line>0) then return dock.roll.clean(line) end
+        if line and #line<=360 and #line>=3 then return dock.roll.clean(line) end
         return
     end
     local title=cleanPlace(o.ContentText)
@@ -1554,8 +1562,284 @@ local function visibleBanner(o,dialog)
     if #title<2 or #title>64 or title:find("[%d:]") then return end
     local bracket=tostring(o.ContentText or ""):match("^%s*<[^<>]+>%s*$")
     if title:lower()=="sea" or title:lower()=="mar" or title:lower()=="the sea" or title:lower()=="zona segura" then return end
-    if bracket or named or known[title:lower()] or known[raw:lower()] then return title,known[title:lower()] or known[raw:lower()] end
+    if bracket or named or dock.stats and dock.stats.identify(title) or known[title:lower()] or known[raw:lower()] then return title,known[title:lower()] or known[raw:lower()] end
 end
+-- Misma entrada y agregación que AtlasFrecuencias. Las dos muestras nunca se suman.
+function dock.installStats()
+    local function valid(s) return type(s)=='string' and #s<=120 and s:find('%S')~=nil end
+    local function aggregate(rows)
+     local seen,fruit,sea={},{},{}
+     local rolls,trips=0,0
+     for _,r in ipairs(rows) do
+      if type(r)=='table' and valid(r.id) and not seen[r.id] then
+       if r.kind=='fruit_roll' and valid(r.fruit) then
+        local f=fruit[r.fruit] or {n=0}
+        f.n=f.n+1
+        fruit[r.fruit]=f
+        rolls=rolls+1
+        seen[r.id]=true
+       elseif r.kind=='sea_trip_closed' and type(r.duration)=='number' and r.duration>0 and type(r.events)=='table' then
+        local first,ok={},true
+        for i,e in pairs(r.events) do
+         if type(i)~='number' or type(e)~='table' or not valid(e.name) or type(e.seconds)~='number' or e.seconds<0 or e.seconds>r.duration then ok=false break end
+         first[e.name]=math.min(first[e.name] or math.huge,e.seconds)
+        end
+        if ok then
+         seen[r.id]=true
+         trips=trips+1
+         for name,t in pairs(first) do
+          local s=sea[name] or {n=0,total=0}
+          s.n=s.n+1
+          s.total=s.total+t
+          sea[name]=s
+         end
+        end
+       end
+      end
+     end
+     return {{fruit,rolls},{sea,trips}}
+    end
+    local http=game:GetService("HttpService")
+    local state=previous and previous.stats or {rows={},mode=1}
+    local stats={state=state}
+    dock.stats=stats
+    local path="AtlasStats_"..tostring(game.GameId).."_"..tostring(player.UserId)..".json"
+    local function decode(raw)
+        if type(raw)~="string" or not raw:match("^%s*%[") then return end
+        local ok,data=pcall(function() return http:JSONDecode(raw) end)
+        if ok and type(data)=="table" then return data end
+    end
+    if not state.loaded then
+        state.loaded=true
+        state.storage="Sesión"
+        if player.UserId and type(readfile)=="function" and type(writefile)=="function" and type(isfile)=="function" then
+            local ok,data=pcall(function()
+                if isfile(path) then return decode(readfile(path)) end
+                return {}
+            end)
+            if ok and data then
+                state.rows=data
+                state.storage="Local"
+            else
+                state.storage="Sin guardar"
+            end
+        end
+    end
+    local personal,shared,rawSeen,invalid,nextCheck=nil,nil,nil,false,0
+    local function append(r)
+        r.id=tostring(game.JobId):sub(1,48)..":"..math.floor(now()*1000)..":"..(#state.rows+1)
+        table.insert(state.rows,r)
+        personal=nil
+        if state.storage=="Local" then
+            local ok=pcall(function() writefile(path,http:JSONEncode(state.rows)) end)
+            if not ok then state.storage="Sin guardar" end
+        end
+    end
+    function stats.roll(g,line)
+        if g.countedAt==g.rewardAt then return end
+        local item=line:sub(dock.reward.prefix(line)+1):gsub("^[%s:%-]+",""):gsub("^una? ",""):gsub("^an? ","")
+        item=item:gsub(" from .*$",""):gsub(" de zioles.*$",""):gsub(" del gacha.*$",""):gsub("[%[%]!'\"]","")
+        local key=prices.norm(item)
+        if not dock.reward.names[key] and not (prices.byName and prices.byName[key]) then return end
+        local name=key=="trex" and "T-Rex" or key:gsub("^%l",string.upper)
+        g.countedAt=g.rewardAt
+        append({kind="fruit_roll",fruit=name,gacha=g.id})
+    end
+    -- Un evento por aparición observada. Los intervalos requieren asiento continuo.
+    local labels={
+        beast="Bestia marina",ships="Asalto de barcos",brigade="Brigada pirata",
+        haunted="Barco fantasma",treasure="Isla del tesoro",mirage="Isla Mirage",
+        prehistoric="Isla prehistórica",kitsune="Isla Kitsune",shark="Terror Shark",
+        frozen="Dimensión helada",rough="Mar agitado",dungeon="Mazmorra sin tipo",
+        skyward="Skyward",demonic="Demonic",crystal="Crystal",burning="Burning"
+    }
+    local aliases={}
+    for id,keys in pairs({
+        beast={"sea beast","seabeast","bestia marina","bestia de mar","bestia del mar","sea beasts"},
+        ships={"ship raid","pirate ship raid","asalto de barcos","ataque de barcos","pirate ship","piratebasic","piratebrigade ship"},
+        brigade={"pirate brigade","piratebrigade","brigada pirata","pirategrandbrigade","pirate grand brigade"},
+        haunted={"haunted ship raid","haunted ship","ghost ship","barco fantasma","ghost ship raid"},
+        treasure={"treasure island","isla del tesoro","isla tesoro"},
+        mirage={"mirage island","isla espejismo","isla del espejismo","isla mirage","mystic island"},
+        prehistoric={"prehistoric island","isla prehistorica"},
+        kitsune={"kitsune island","isla kitsune","isla de kitsune"},
+        shark={"terrorshark","terror shark","tiburon del terror"},
+        rough={"rough sea","mar agitado","mar picado"},
+        frozen={"frozen dimension","dimension helada","dimension congelada"},
+        dungeon={"dungeon","mazmorra","sea dungeon","mazmorra marina"}
+    }) do
+        for _,key in ipairs(keys) do aliases[key]=id end
+    end
+    for _,id in ipairs({"skyward","demonic","crystal","burning"}) do
+        for _,suffix in ipairs({" entrance"," lair"," dungeon"}) do aliases[id..suffix]=id end
+        aliases["mazmorra "..id]=id
+    end
+    local function identify(title)
+        local key=dock.roll.clean(title):gsub("%s*%[lv.*$",""):gsub("%s*%[nv.*$","")
+        key=key:gsub("^a ",""):gsub("^an ",""):gsub("^ha aparecido una? ","")
+            :gsub(" has spawned$",""):gsub(" has appeared$",""):gsub(" ha aparecido$","")
+        return aliases[key]
+    end
+    stats.identify=identify
+    local last=state.last or {}
+    state.last=last
+    local motion={}
+    function stats.sample(t)
+        local body=player.Character
+        local root=body and body:FindFirstChild("HumanoidRootPart")
+        local human=body and body:FindFirstChildOfClass("Humanoid")
+        local seat=human and human.SeatPart
+        local boats=workspace:FindFirstChild("Boats")
+        if not root or not seat or not (seat:IsA("VehicleSeat") or boats and seat:IsDescendantOf(boats)) then
+            motion={}
+            return
+        end
+        local pos=root.Position
+        local dt=t-(motion.t or t)
+        local dist=motion.pos and math.sqrt((pos.X-motion.pos.X)^2+(pos.Z-motion.pos.Z)^2) or 0
+        local n=sea()
+        if seat~=motion.seat or dt>3 or dt<0 or dist>500*dt+25 or n~=motion.sea then
+            motion={seat=seat,studs=0,sea=n}
+        else
+            motion.studs=motion.studs+dist
+        end
+        motion.pos,motion.t=pos,t
+    end
+    local function enqueue(r)
+        if type(writefile)~="function" then return false end
+        local ok=pcall(function()
+            local uid=http:GenerateGUID(false):gsub("-",""):lower()
+            r.uid=uid
+            local line=table.concat({uid,r.event,r.sea,r.seconds or "",r.studs or ""},",")
+            writefile("AtlasSea_"..uid..".csv",line.."\n")
+        end)
+        return ok
+    end
+    function stats.encounter(title)
+        local id=identify(title)
+        if not id then return end
+        local t=now()
+        local elapsed=t-(last[id] or -math.huge)
+        last[id]=t
+        if elapsed<45 then return end
+        local specific=id=="demonic" or id=="crystal" or id=="skyward" or id=="burning"
+        if id=="dungeon" and t-(last.typed or -math.huge)<45 then return end
+        if specific then last.typed=t end
+        local r={kind="sea_event",event=id,sea=sea() or 0}
+        stats.sample(t)
+        if motion.anchor and t>motion.anchor then
+            r.seconds=math.floor((t-motion.anchor)*10+.5)/10
+            r.studs=math.floor(motion.studs+.5)
+        end
+        if motion.seat then motion.anchor,motion.studs=t,0 end
+        r.queued=enqueue(r)
+        append(r)
+    end
+    -- Solo altas nuevas y cercanas en contenedores conocidos. Sin barridos del mapa.
+    local watched=setmetatable({},{__mode="k"})
+    local function watch(folder)
+        if not folder or watched[folder] then return end
+        watched[folder]=true
+        listen(folder.ChildAdded,function(o)
+            local name=o.Name
+            if not identify(name) then return end
+            task.delay(.35,function()
+                if not alive or o.Parent~=folder then return end
+                local root=player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+                local part=o:IsA("BasePart") and o or o:FindFirstChildWhichIsA("BasePart",true)
+                if root and part and (root.Position-part.Position).Magnitude<=1500 then stats.encounter(name) end
+            end)
+        end)
+    end
+    local function bind()
+        for _,key in ipairs({"SeaBeasts","Enemies","SeaEvents","Map","Boats"}) do watch(workspace:FindFirstChild(key)) end
+        local origin=workspace:FindFirstChild("_WorldOrigin")
+        watch(origin and origin:FindFirstChild("Locations"))
+    end
+    local nextBind=0
+    function stats.tick(t)
+        stats.sample(t)
+        if t>=nextBind then nextBind=t+10 bind() end
+    end
+    bind()
+    function stats.switch() state.mode=3-state.mode end
+    local function counts(records)
+        local map,n={},0
+        local seen={}
+        if type(readfile)=="function" then
+            local ok,csv=pcall(readfile,"AtlasMar.csv")
+            if ok and type(csv)=="string" then
+                for uid,id in csv:gmatch("([0-9a-f]+),([a-z]+),") do
+                    if #uid==32 and labels[id] and not seen[uid] then
+                        seen[uid]=true
+                        local name=labels[id]
+                        map[name]={n=(map[name] and map[name].n or 0)+1}
+                        n=n+1
+                    end
+                end
+            end
+        end
+        for _,r in ipairs(records) do
+            if type(r)=="table" and r.kind=="sea_event" and labels[r.event] and not seen[r.uid] then
+                local name=labels[r.event]
+                local entry=map[name] or {n=0}
+                entry.n=entry.n+1
+                map[name]=entry
+                n=n+1
+            end
+        end
+        return {map,n}
+    end
+    local function display(data,label)
+        local map,n=data[1],data[2]
+        local names={}
+        for name in pairs(map) do table.insert(names,name) end
+        table.sort(names,function(a,b)
+            if map[a].n==map[b].n then return a<b end
+            return map[a].n>map[b].n
+        end)
+        if #names==0 then
+            row(label,"Sin registros todavía","—",dim)
+        end
+        for _,name in ipairs(names) do
+            local entry=map[name]
+            local pct=entry.n*100/n
+            local sub=label.." · "..entry.n.." de "..n
+            row(name,sub,pct<.005 and "<0.005%" or string.format("%.2f%%",pct),state.mode==2 and purple or mint)
+        end
+    end
+    function stats.view(t)
+        local seaMode=state.mode==2
+        if t>=nextCheck then
+            nextCheck=t+2
+            local feed=RS:FindFirstChild("AtlasResultados")
+            local raw=feed and feed:IsA("StringValue") and feed.Value or nil
+            if raw~=rawSeen then
+                rawSeen=raw
+                local data=decode(raw)
+                invalid=raw~=nil and not data
+                if data then shared=aggregate(data) elseif not raw then shared=nil end
+            end
+        end
+        if not personal then
+            personal=aggregate(state.rows)
+            personal[2]=counts(state.rows)
+        end
+        actions(seaMode and "Ver frutas" or "Ver mar")
+        if seaMode then
+            local data=personal[2]
+            hero("Eventos marinos","Entre encuentros detectados",tostring(data[2]),"Muestra",purple)
+            display(data,"Encuentros")
+            return "Porcentaje del total observado. No predice el siguiente evento."
+        end
+        hero("Giros combinados","Normal + festivo · "..personal[1][2],state.storage,"Mi muestra",mint)
+        display(personal[1],"Mi historial")
+        if invalid then row("Fuente inválida",shared and "Última muestra válida" or "Sin datos externos","!",gold) end
+        if shared then display(shared[1],"AtlasResultados") end
+        return "Frecuencias observadas de giros con nombre. No son tasas oficiales ni apariciones naturales."
+    end
+end
+dock.installStats()
 -- Una sola lectura inicial. Después, solo los cambios de texto y los avisos
 -- candidatos. No se consulta el mapa ni se hace una petición al servidor.
 do
@@ -1575,7 +1859,6 @@ do
     end
     local function remove(o)
         if watched[o] then clear(watched[o]) watched[o]=nil end
-        dock.nav.labels[o]=nil
         candidates[o]=nil
     end
     local function updateCandidate(o)
@@ -1583,9 +1866,11 @@ do
         if not raw or raw=="" then raw=o.Text end
         if watched[o].lastText==raw then return end
         watched[o].lastText=raw
-        if dock.nav.index then dock.nav.index(o,raw) end
         if not raw or #raw>600 or #raw<3 or raw~="250" and raw:match("^[%d%.,%s%$/%%]+$") then candidates[o]=nil return end
         local s=dock.roll.clean(raw)
+        if #s<=90 and o:IsA("TextLabel") and dock.stats.identify(s) and visibleBanner(o,false) then
+            dock.stats.encounter(s)
+        end
         if s:find("zioles",1,true) or s:find("gacha",1,true) or s:find("fruta aleatori",1,true)
             or s:find("random fruit",1,true) or dock.reward.action(s) or dock.reward.prefix(s) or dock.reward.failed(s)
             or s:find("present") or s:find("regalos") or s:find("gift") or s:find("luna llena") or s:find("full moon")
@@ -1772,7 +2057,6 @@ do
 end
 local function recordVisit(name,p,n)
     if not name or name=="" then return end
-    if dock.nav.arrival then dock.nav.arrival(name) end
     lastPlace=name
     for i=#visits,1,-1 do
         local ref=visits[i]
@@ -1803,6 +2087,7 @@ local function sampleBanner(t)
             if n==2 then place="Mansión · Reino de la Rosa"
             elseif n==3 then place="Mansión · Tortuga flotante" end
         end
+        dock.stats.encounter(place)
         recordVisit(place,root.Position,n)
     end
     lastBanner=title
@@ -1851,6 +2136,7 @@ listen(game:GetService("RunService").Heartbeat,function(dt)
     if elapsed<.6 then return end
     elapsed=0
     if not screen.Parent then cleanup() return end
+    dock.stats.tick(now())
     sampleBanner(now())
     if dock.clocks.tick then dock.clocks.tick(now()) end
 end)
@@ -2562,10 +2848,10 @@ do
         end
         put(panel.caption,a) put(panel.hint,b)
         tint(panel.caption,src=="Sin datos" and sky or color)
-        return "Atlas 5.8 · "..memory.label.." · ≈ indica una estimación."
+        return "Atlas 6.1 · "..memory.label.." · ≈ indica una estimación."
     end
 end
-dock.screens={dock.home,function(t) return mapPage(false,t,true) end,dock.moonPage,dock.eventsPage,dock.shopPage,function(t) return mapPage(true,t,true) end,prices.view,dock.clocks.view}
+dock.screens={dock.home,function(t) return mapPage(false,t,true) end,dock.moonPage,dock.eventsPage,dock.shopPage,function(t) return mapPage(true,t,true) end,prices.view,dock.clocks.view,dock.stats.view}
 dock.lastWarn={}
 regional.badge=button(screen,0,0,298,32,"",bg)
 regional.badge.AnchorPoint=Vector2.new(.5,0)
@@ -2578,7 +2864,7 @@ local function paint()
     shown,used=0,0
     for i,b in ipairs(tabs) do
         local isLayer=layers[i]~=nil
-        local lit=layers[i] or (not isLayer and page==i) or i==9 and dock.nav.running
+        local lit=layers[i] or (not isLayer and page==i)
         b.BackgroundColor3=lit and (i==2 and mint or purple) or card
         b.TextColor3=lit and bg or dim
         if isLayer then
@@ -2604,9 +2890,8 @@ local function paint()
         tint(regional.badge,colorOf(src))
     end
     dock.clocks.paint(t)
-    if dock.nav.controls then dock.nav.controls.Visible=page==9 end
     if not open or dock.folded then clearPins() return end
-    list.Visible=page~=8 and page~=9
+    list.Visible=page~=8
     block.Visible=page~=7
     prices.panel.Visible=page==7
     footer.Position=px(12,page==7 and 375 or 230)
@@ -2702,7 +2987,7 @@ function dock.foldMenu(hidden)
     dock.pause.Visible=not hidden
     window.Visible=open and not hidden
     put(fold,hidden and "‹  Atlas" or "Atlas  ›")
-    fold.BackgroundColor3=hidden and (layers[2] or layers[6] or pinned or regional.pinned or dock.clocks.pinned or dock.nav.running) and hex("275453") or bg
+    fold.BackgroundColor3=hidden and (layers[2] or layers[6] or pinned or regional.pinned or dock.clocks.pinned) and hex("275453") or bg
     update()
 end
 listen(fold.Activated,function() dock.foldMenu(not dock.folded) end)
@@ -2779,9 +3064,7 @@ listen(actionA.Activated,function()
     elseif page==2 then filter=filter%#filters+1 list.CanvasPosition=Vector2.new(0,0)
     elseif page==3 then pinned=not pinned
     elseif page==4 then regional.pinned=not regional.pinned
-    elseif page==9 then
-        -- Un botón de parada desactualizado nunca debe arrancar de nuevo el barco.
-        if dock.nav.running or not actionA.Text:find("Detener",1,true) then dock.nav.toggle() end
+    elseif page==9 then dock.stats.switch() list.CanvasPosition=Vector2.new(0,0)
     elseif page==6 then layers[6]=not layers[6] end
     update()
 end)
@@ -2792,771 +3075,10 @@ listen(actionB.Activated,function()
     elseif page==8 then
         dock.clocks.pinned=not dock.clocks.pinned
         memory.put("Pin",dock.clocks.pinned and 1 or nil)
-    elseif page==9 then
-        if dock.nav.running then dock.nav.stop() else dock.nav.mark() end
+    elseif page==9 then return
     else alerts=not alerts if not alerts then noticeUntil=0 end end
     update()
 end)
--- Piloto por asiento o controles locales de movimiento. Sin programa auxiliar.
-function dock.nav.install()
-    local n=dock.nav
-    local run=game:GetService("RunService")
-    local keys=game:GetService("UserInputService")
-    local red=hex("FF817D")
-    local modes={"Patrulla","Círculo","Recto","Explorar","Regreso","Buscar"}
-    local targets={"Dungeon","Isla Kitsune","Prehistórica"}
-    local selected=previous and previous.selected or {true,false,false}
-    n.selected=selected
-    local choices={}
-    local ranges={600,1200,2400,4800}
-    local levelNames={"Peligro 2","Peligro 3","Peligro 4","Peligro 5","Peligro 6"}
-    local eventsByName={
-        ["dungeon"]=1,["sea dungeon"]=1,["mazmorra"]=1,["mazmorra marina"]=1,
-        ["kitsune island"]=2,["isla kitsune"]=2,["isla de kitsune"]=2,
-        ["prehistoric island"]=3,["isla prehistorica"]=3,
-    }
-    local entrances={}
-    for _,kind in ipairs({"skyward","demonic","crystal","burning"}) do
-        -- Demonic Entrance observado en pantalla. Las otras variantes son alias.
-        eventsByName[kind.." entrance"]=1
-        entrances[kind.." entrance"]=kind:sub(1,1):upper()..kind:sub(2).." Entrance"
-        eventsByName[kind.." dungeon"]=1
-        eventsByName[kind.." lair"]=1
-    end
-    local function identify(line)
-        local name=line:gsub("%s*%[lv.*$",""):gsub("%s*%[nv.*$","")
-        return eventsByName[name],entrances[name]
-    end
-    n.mode,n.range,n.level=6,2,5
-    if previous then
-        n.mode,n.range,n.level=previous.searchVersion and previous.mode or 6,previous.range,previous.level
-        n.base,n.manual,n.useKeys=previous.base,previous.manual,previous.useKeys
-    end
-    n.reason="Se detiene al detectar cualquier objetivo marcado."
-    n.controls=frame(window,10,102,362,94,bg,0)
-    n.controls.Visible=false
-    local modeBtn=button(n.controls,0,0,178,29,"")
-    local targetBtn=button(n.controls,184,0,178,29,"")
-    local rangeBtn=button(n.controls,0,34,115,27,"")
-    local levelBtn=button(n.controls,120,34,117,27,"")
-    local driverBtn=button(n.controls,242,34,120,27,"")
-    driverBtn.Name="Motor"
-    for _,b in ipairs({modeBtn,targetBtn,rangeBtn,levelBtn,driverBtn}) do b.TextSize=12 end
-    targetBtn.Name="AllTargets"
-    for i,name in ipairs(targets) do
-        local b=button(n.controls,(i-1)*122,66,118,27,name)
-        b.Name="Target"..i
-        b.TextSize=12
-        choices[i]=b
-    end
-    n.halt=button(screen,0,0,224,31,"",hex("8B3045"))
-    n.halt.AnchorPoint=Vector2.new(.5,0)
-    n.halt.TextSize=12
-    n.halt.Visible=false
-    n.halt.ZIndex=20
-    outline(n.halt)
-    n.halt.AutoButtonColor=false
-    local held={}
-    local function supportsKeys()
-        return type(keypress)=="function" and type(keyrelease)=="function" and keys.WindowFocusReleased~=nil
-    end
-    local function canDrive()
-        local focus=isrbxactive or iswindowactive or isgameactive
-        if type(focus)=="function" and not focus() then return false end
-        return not keys:GetFocusedTextBox()
-    end
-    local function changeKey(k,down)
-        if (held[k]==true)==down then return true end
-        if down then held[k]=true end
-        local ok,value=pcall(down and keypress or keyrelease,k)
-        if not ok or value==false then return false end
-        if not down then held[k]=nil end
-        return true
-    end
-    local function release()
-        for _,key in ipairs({87,65,68}) do
-            if held[key] and not changeKey(key,false) then changeKey(key,false) end
-        end
-        return next(held)==nil
-    end
-    local function drive(dir)
-        if not n.running or not canDrive() then return false end
-        if n.releaseUntil then
-            if now()<n.releaseUntil then return release() end
-            n.releaseUntil=nil
-        end
-        return (dir==1 or changeKey(65,false)) and (dir==3 or changeKey(68,false))
-            and changeKey(87,true) and n.running
-            and (dir~=1 or changeKey(65,true)) and (dir~=3 or changeKey(68,true))
-    end
-    local function dash()
-        n.halt.Position=UDim2.new(.5,0,0,screen.AbsoluteSize.X<500 and 39 or 5)
-        if n.running then put(n.halt,(n.manual and "FIN GUÍA" or "PARAR").."  ·  "..(n.hint or modes[n.mode])) end
-    end
-    listen(screen:GetPropertyChangedSignal("AbsoluteSize"),dash)
-    local function station(allowGuide)
-        local char=player.Character
-        local h=char and char:FindFirstChildOfClass("Humanoid")
-        if not h or h.Health<=0 then return end
-        local seat=h.SeatPart
-        if seat and seat.Parent and seat:IsDescendantOf(workspace)
-            and (seat:IsA("VehicleSeat") or seat:IsA("Seat")) and seat.Occupant==h then
-            return seat,h
-        end
-        if allowGuide then
-            -- Guía a pie o en barcos con timón propio: solo se muestra el rumbo.
-            local root=char:FindFirstChild("HumanoidRootPart")
-            if root then return root,h end
-        end
-    end
-    -- Solo se leen rótulos visibles. No se recorren objetos de Workspace.
-    function n.index(o,raw)
-        n.labels[o]=nil
-        if not raw or #raw>180 or not o:IsA("TextLabel") then return end
-        local s=raw:lower()
-        if s:find("barco",1,true) or s:find("boat",1,true) or s:find("ship ",1,true) or s:find("peligro",1,true)
-            or s:find("danger",1,true) or s=="????" or s:match("^[0-6]$") or s:find("%d%s*/%s*%d") then
-            n.labels[o]=true
-        elseif s:find("island") or s:find("isla") or s:find("dungeon") or s:find("mazmorra") or s:find("lair") or s:find("entrance",1,true) then
-            n.labels[o]=true
-            if n.running and n.readTarget and not n.pending then
-                n.pending,n.pendingTitle=n.readTarget(o,visibleBanner(o,"sea"))
-            end
-        end
-    end
-    local function related(o,pattern)
-        for i=1,4 do
-            if not o or o==gui then return false end
-            if o.Name:lower():find(pattern,1,true) then return true end
-            o=o.Parent
-        end
-        return false
-    end
-    local function hit(k)
-        return k and selected[k]
-    end
-    function n.readTarget(o,line)
-        if not line then return end
-        local k,title=identify(line)
-        if not hit(k) then return end
-        local parent=o
-        while parent and parent~=gui do
-            local key=parent.Name:lower()
-            if key:find("shop",1,true) or key:find("inventory",1,true)
-                or key:find("menu",1,true) or key:find("store",1,true) then return end
-            parent=parent.Parent
-        end
-        return k,title
-    end
-    local function arrived(k,title)
-        n.stop("Objetivo · "..targets[k]..(title and " · "..title or ""))
-    end
-    local function sense(seat)
-        local hull=seat and seat.Name~="HumanoidRootPart" and seat:FindFirstAncestorOfClass("Model") or nil
-        local zone=tonumber(field(seat,"SeaDangerLevel") or field(player,"SeaDangerLevel"))
-        local hp=tonumber(field(hull,"BoatHealth") or field(hull,"Health") or field(seat,"BoatHealth"))
-        local max=tonumber(field(hull,"MaxBoatHealth") or field(hull,"MaxHealth") or field(seat,"MaxBoatHealth"))
-        local ratio=hp and max and max>0 and hp/max or nil
-        local found,detail
-        for o in pairs(n.labels) do
-            local line=visibleBanner(o,"sea")
-            if line then
-                if not zone then
-                    zone=tonumber(line:match("peligro[^%d]*([0-6])%f[%D]") or line:match("danger[^%d]*([0-6])%f[%D]"))
-                    if not zone and (related(o,"danger") or related(o,"compass")) then
-                        zone=line=="????" and 6 or tonumber(line:match("^([0-6])$"))
-                    end
-                end
-                if not ratio then
-                    local prefix,a,b=line:gsub(",",""):match("^(.-)%s*(%d+)%s*/%s*(%d+)$")
-                    if prefix and tonumber(b)>0 then
-                        prefix=prefix:gsub(":$","")
-                        -- El daño de un barco enemigo no corresponde a nuestro casco.
-                        if prefix=="barco" or prefix=="boat" or prefix=="ship"
-                            or prefix=="" and (related(o,"boathealth") or related(o,"shiphealth") or related(o,"boathud")) then
-                            ratio=tonumber(a)/tonumber(b)
-                        end
-                    end
-                end
-                local k,title=n.readTarget(o,line)
-                if k and (not found or title) then found,detail=k,title end
-            end
-        end
-        n.zone,n.hp=zone,ratio
-        return found,detail
-    end
-    local function preview()
-        local seat,h=station(false)
-        sense(seat)
-        -- La barra de vida da contexto, nunca permiso para controlar un vehículo.
-        if not seat and (n.hp or n.manual) then seat,h=station(true) end
-        return seat,h
-    end
-    local function distance(a,b)
-        return math.sqrt((a.X-b.X)^2+(a.Z-b.Z)^2)
-    end
-    local function vec(angle,len)
-        return Vector3.new(math.sin(angle)*len,0,-math.cos(angle)*len)
-    end
-    local function bearing(v) return math.atan2(v.X,-v.Z) end
-    local function wrap(a) return (a+math.pi)%(2*math.pi)-math.pi end
-    -- Confirmar el cambio de zona en varias lecturas antes de invertir el rumbo.
-    local function deeper(p,t)
-        local z=n.zone
-        if not z or z<0 or z>6 then n.candidate=nil return end
-        if n.candidate~=z then n.candidate,n.since=z,t return end
-        if t-n.since<.65 then return end
-        if not n.bestZone or z>=n.bestZone then
-            n.bestZone,n.deepPoint,n.returning=z,p,false
-        elseif not n.returning and n.deepPoint and distance(p,n.deepPoint)>45 then
-            n.returning=true
-            n.course=bearing(n.deepPoint-p)
-            n.anchor,n.leg,n.scanCourse=p,0,nil
-            n.prefer=1
-        end
-    end
-    local function checkMotion(p,t)
-        if distance(p,n.lastPos)>5 then
-            n.lastPos,n.moved,n.retries=p,t,0
-            n.retryAt=t+1.25
-        end
-        if not n.keysMode then
-            if t-n.moved>=4 then return "Sin avance · Prueba Teclas" end
-            return
-        end
-        if keys.IsKeyDown and held[87] and keys:IsKeyDown(Enum.KeyCode.W) then
-            n.sawW=true
-        end
-        if t-n.moved>=6 then
-            if not n.sawW then return "Sin avance · W sin confirmar en Roblox" end
-            return "Sin avance · W recibida, barco inmóvil"
-        end
-        -- Si se perdió el inicio, soltar antes de repetir. No insistir contra un bloqueo.
-        if t>=n.retryAt and n.retries<2 and not n.bypass and not n.sawW and not n.progress then
-            n.retries+=1
-            n.retryAt=t+1.6
-            n.releaseUntil=t+.12
-        end
-    end
-    local function neutral()
-        local seat=n.seat
-        if not seat or n.guide then return end
-        pcall(function()
-            if seat.Parent and (not seat.Occupant or seat.Occupant==n.human) then
-                seat.ThrottleFloat=0
-                seat.SteerFloat=0
-            end
-        end)
-    end
-    function n.stop(why,silent)
-        if n.conn then n.conn:Disconnect() n.conn=nil end
-        if n.inputs then clear(n.inputs) end
-        neutral()
-        n.running=false
-        if not release() then why="Suelta W, A y D manualmente" end
-        n.power,n.turn=0,0
-        n.seat,n.human,n.params=nil,nil,nil
-        n.reason=why or "Control manual"
-        n.stopPos=n.reason:find("Sin avance",1,true) and n.lastPos or nil
-        n.halt.Visible=false
-        if silent and alive and page==9 then
-            put(actionA,n.manual and "Iniciar guía" or "Iniciar autónomo")
-            put(actionB,"Fijar base")
-        end
-        if not silent and alive then
-            message(n.reason)
-            if not open or dock.folded or page~=9 then dock.clocks.notify(n.reason,5) end
-            refresh()
-        end
-    end
-    table.insert(links,{Disconnect=function() n.stop(nil,true) end})
-    function n.arrival(name)
-        if not n.running then return end
-        local k,title=identify(dock.roll.clean(name))
-        if hit(k) then arrived(k,title) end
-    end
-    function n.mark()
-        if n.running then return end
-        local seat=preview()
-        if not seat then message("Siéntate en el timón para fijar el punto de regreso.") return end
-        n.base=seat.Position
-        message("Punto de regreso guardado en esta partida.")
-    end
-    -- Los recorridos conservan el rumbo inicial y trabajan en el plano del mar.
-    local function route(p)
-        local len=ranges[n.range]
-        local d=distance(p,n.start)
-        if n.mode==5 then
-            local home=distance(p,n.base)
-            if home<=math.max(30,n.speed*.55) then return nil,"Llegaste a la base" end
-            return bearing(n.base-p),home
-        end
-        if n.mode==6 then
-            -- Mantener el rumbo de salida. La distancia solo mide tramos.
-            local leg=distance(p,n.anchor)
-            if leg>=len then
-                n.anchor=p
-                n.leg+=1
-                leg=0
-                if not n.bypass then n.scanCourse=nil end
-            end
-            return n.scanCourse or n.course,len-leg
-        end
-        if d>len+math.max(240,len*.35) then return nil,"Límite de recorrido" end
-        if n.mode==4 then
-            local desired=n.level+1
-            if not n.center then
-                if n.zone==desired then
-                    n.radius=math.min(180,len*.18)
-                    n.center=p+vec(n.course+math.pi/2,n.radius)
-                    n.start=p
-                elseif n.zone and n.zone>desired then
-                    return nil,"Estás por encima del peligro "..desired
-                elseif d>=len-15 then return nil,"Fin de exploración" end
-            end
-            if n.center and n.zone and n.zone~=desired then
-                if not n.returnAt then n.returnAt=now() end
-                if now()-n.returnAt>18 then return nil,"No se recuperó la zona" end
-                return bearing(n.start-p),d
-            elseif n.zone==desired then
-                n.returnAt=nil
-            end
-        end
-        if n.center then
-            local delta=p-n.center
-            local r=distance(p,n.center)
-            local tangent=bearing(delta)+math.pi/2
-            return tangent+math.atan2(r-n.radius,math.max(32,n.radius*.35)),r
-        end
-        if n.mode==1 then
-            local goal=n.back and n.start or n.finish
-            if distance(p,goal)<math.max(45,n.speed*.8) then
-                n.back=not n.back
-                n.prefer=n.back and 1 or -1
-                goal=n.back and n.start or n.finish
-            end
-            return bearing(goal-p),distance(p,goal)
-        end
-        if d>=len-15 then return nil,"Fin de recorrido" end
-        return bearing(n.finish-p),distance(p,n.finish)
-    end
-    -- Tres sondas en mar abierto. Examinar pasos laterales solo ante obstáculos.
-    -- Una pared extensa en P6 puede ser un límite. Confirmar el plano en tres
-    -- puntos separados y volver a medirlo por el costado durante la maniobra.
-    local function coast(p,head,t)
-        if n.zone~=6 then n.wall=nil return end
-        if t<n.wallCheck then return end
-        n.wallCheck=t+.32
-        local speed=math.min(n.speed,340)
-        local margin=math.max(180,speed*1.35)
-        local reach=margin+math.max(240,speed*1.85)
-        local function plane(angle)
-            local line=vec(angle,reach)
-            local hit=workspace:Raycast(p,line,n.params)
-            if not hit or not hit.Normal or math.abs(hit.Normal.Y)>.12 then return end
-            local inward=bearing(hit.Normal)
-            local gap=-math.cos(angle-inward)*hit.Distance
-            if gap<20 then return end
-            local across=vec(inward+math.pi/2,160)
-            for _,from in ipairs({p-across,p+across}) do
-                local test=workspace:Raycast(from,vec(inward+math.pi,reach),n.params)
-                if not test or not test.Normal or math.abs(test.Normal.Y)>.12
-                    or math.abs(wrap(bearing(test.Normal)-inward))>.06
-                    or math.abs(test.Distance-gap)>8 then return end
-            end
-            return inward,gap
-        end
-        local normal,gap=plane(head)
-        if not normal and n.wall then normal,gap=plane(n.wall.normal+math.pi) end
-        if not normal and not n.wall then
-            normal,gap=plane(head+n.sideCheck*math.pi/2)
-            n.sideCheck=-n.sideCheck
-            if gap and gap>margin*1.4 then return end
-        end
-        if not normal then
-            if n.wall and t-n.wall.at>1.2 then
-                n.course=n.wall.along
-                n.wall=nil
-            end
-            return
-        end
-        local along=normal+math.pi/2
-        if n.wall and math.abs(wrap(n.wall.normal-normal))<.12 then
-            along=n.wall.along
-        elseif n.wall and math.abs(math.cos(n.wall.normal-normal))<.25 then
-            if math.cos(along-n.wall.normal)<0 then along=along+math.pi end
-        elseif math.cos(head-along)<0 then along=along+math.pi end
-        n.wall={normal=normal,along=wrap(along),at=t,gap=gap}
-        local offset=math.clamp((gap-margin)/margin,-.65,.32)
-        n.course=wrap(along+(math.sin(along-normal)>0 and offset or -offset))
-    end
-    local function avoid(p,head,t)
-        local search=n.mode==6
-        -- Un salto de posición no debe convertir todo el horizonte en zona de frenado.
-        local speed=math.min(n.speed,search and 340 or 220)
-        local limit=math.clamp(50+speed*(search and 2.6 or 1.6),70,search and 850 or 260)
-        local side=vec(head+math.pi/2,9)
-        local function probe(from,angle)
-            local skip=n.avatarGuide and 24 or 0
-            local start=from+vec(angle,skip)
-            local line=vec(angle,limit-skip)
-            local ray=workspace:Raycast(start,line,n.params)
-            -- Confirmar las superficies casi horizontales a una segunda altura.
-            -- Un obstáculo muy próximo conserva prioridad aunque sea bajo.
-            if search and ray and ray.Normal and ray.Normal.Y>.97
-                and ray.Distance+skip>math.max(34,speed*.33) then
-                ray=workspace:Raycast(start+Vector3.new(0,2,0),line,n.params)
-            end
-            return ray and ray.Distance+skip or math.huge,ray and ray.Instance
-        end
-        local a,la=probe(p-side,head)
-        local b,lb=probe(p,head)
-        local c,lc=probe(p+side,head)
-        local closest=math.min(a,b,c)
-        local brake=math.max(n.avatarGuide and 34 or 15,speed*.33)
-        local function blocked(reason)
-            local part=closest==b and lb or closest==a and la or lc
-            local detail=part and (" · "..tostring(math.floor(closest)).." st · "..part.Name:sub(1,28)) or ""
-            return 0,reason..detail
-        end
-        if b<brake or a<brake and c<brake or not search and closest<brake then
-            return blocked("Obstáculo cercano")
-        end
-        if closest<=limit then
-            local left,right=probe(p,head-.82),probe(p,head+.82)
-            local safe=math.max(n.avatarGuide and 38 or 0,limit*.40)
-            if search then
-                -- Buscar primero un desvío suave con espacio para ambos bordes del casco.
-                local function lane(angle)
-                    local edge=vec(angle+math.pi/2,9)
-                    return math.min(probe(p-edge,angle),probe(p,angle),(probe(p+edge,angle)))
-                end
-                for _,angle in ipairs({.12,.26,.48,.82}) do
-                    left,right=lane(head-angle),lane(head+angle)
-                    if a<brake then left=0 end
-                    if c<brake then right=0 end
-                    if math.max(left,right)>=limit then break end
-                end
-                if n.wall and closest>brake and math.abs(closest*math.cos(head-n.wall.normal)+n.wall.gap)<12 then
-                    local toward=wrap(n.course-head)
-                    if math.abs(toward)>.1 and (toward>0 and right or left)>=safe then
-                        n.bypass,n.scanCourse,n.evade=nil,nil,nil
-                        return
-                    end
-                end
-            end
-            if math.max(left,right)<safe then return blocked("Paso bloqueado") end
-            if not n.evade or t>=n.avoidUntil or (n.evade==1 and right or left)<safe then
-                n.evade=(right>left or right==left and a<c) and 1 or -1
-                n.avoidUntil=t+1.25
-            end
-            if search then
-                if not n.bypass then n.bypass=head n.bypassAt=t end
-                if t-n.bypassAt>5 or math.abs(wrap(head-n.bypass))>2.4 then
-                    return blocked("Sin salida segura")
-                end
-                n.clearAt=nil
-            end
-            return n.evade
-        end
-        if search and n.bypass then
-            n.clearAt=n.clearAt or t
-            if t-n.clearAt>=.6 then
-                n.bypass,n.clearAt,n.bypassAt=nil,nil,nil
-                n.scanCourse=nil
-            end
-        end
-        n.evade=nil
-    end
-    local function step()
-        -- El rótulo puede desaparecer entre dos lecturas del casco.
-        if n.pending and hit(n.pending) then arrived(n.pending,n.pendingTitle) return end
-        local seat,h=station(n.guide)
-        if not alive or not screen.Parent or seat~=n.seat or h~=n.human then n.stop("Sin timón") return end
-        local t=now()
-        if t>=n.nextPlan then
-            n.nextPlan=t+(eco and .2 or .12)
-            local p=seat.Position
-            local heading=bearing(seat.CFrame.LookVector)
-            local speed=seat.AssemblyLinearVelocity
-            n.speed=math.sqrt(speed.X^2+speed.Z^2)
-            if n.keysMode then
-                -- En timones personalizados el personaje puede mirar hacia otro lado.
-                -- Medir el desplazamiento horizontal y usarlo como rumbo real.
-                local delta=p-n.samplePos
-                local travel=distance(p,n.samplePos)
-                if travel>=2 then
-                    n.bearing=bearing(delta)
-                    n.speed=travel/math.max(.05,t-n.sampleAt)
-                    n.samplePos,n.sampleAt=p,t
-                    if not n.progress and distance(p,n.start)>5 then
-                        n.progress=true
-                        if n.avatarGuide and n.mode~=5 then
-                            n.course=n.bearing
-                            n.finish=n.start+vec(n.course,ranges[n.range])
-                            if n.mode==2 then n.center=n.start+vec(n.course+math.pi/2,n.radius) end
-                        end
-                    end
-                end
-                heading=n.bearing or heading
-                if n.mode~=6 and t-n.departure>=600 then n.stop("Fin de los 10 minutos") return end
-            end
-            if t>=n.nextSense then
-                n.nextSense=t+.35
-                local found,title=sense(seat)
-                if found then arrived(found,title) return end
-                if n.hp and n.hp<=.30 then n.stop("Casco al 30 % o menos") return end
-                if n.keysMode and not n.hp then n.stop("Se perdió la barra del barco") return end
-                if not n.guide or n.keysMode then
-                    local fault=checkMotion(p,t)
-                    if fault then n.stop(fault) return end
-                    if n.mode==6 and (not n.keysMode or n.progress) then deeper(p,t) end
-                end
-            end
-            if n.mode==6 and (not n.keysMode or n.progress) then coast(p,heading,t) end
-            local aim,dist
-            if n.keysMode and not n.progress and n.mode~=5 and not (n.mode==4 and n.zone and n.zone>n.level+1) then
-                aim,dist=heading,ranges[n.range]
-            else
-                aim,dist=route(p)
-            end
-            if not aim then n.stop(dist) return end
-            local err=wrap(aim-heading)
-            -- Mantener el lado de giro al invertir la ruta aunque el rumbo cruce ±180°.
-            if math.abs(err)>2.55 then
-                n.turnSide=n.turnSide or n.prefer or (err>0 and 1 or -1)
-                err=math.abs(err)*n.turnSide
-            else
-                n.turnSide,n.prefer=nil,nil
-            end
-            local detour,why
-            -- Sin referencia del casco, la propia cubierta puede bloquear las sondas.
-            if not n.avatarGuide or n.keysMode and n.progress and n.mode==6 then
-                detour,why=avoid(p,heading,t)
-                if detour and not why and n.mode==6 then
-                    -- Tras librar el obstáculo, mantener el rumbo brevemente.
-                    n.scanCourse=heading
-                end
-                if n.clearAt and n.bypass and not detour then err=0 end
-            end
-            if why then n.stop(why) return end
-            if detour then err=detour*1.1 end
-            if (not n.guide or n.keysMode and n.progress) and math.abs(err)>.85 then
-                if not n.turnStart or math.abs(wrap(heading-n.oldHeading))>.14 then
-                    n.turnStart,n.oldHeading=t,heading
-                elseif t-n.turnStart>=3 then n.stop("Timón sin respuesta") return end
-            else n.turnStart=nil end
-            n.turn=math.clamp(err*1.75,-1,1)
-            n.power=detour and .32 or math.abs(err)>1 and .42 or math.abs(err)>.4 and .64 or .90
-            if n.mode==5 and dist<120 then n.power=math.min(n.power,.30) end
-            local steer=math.abs(err)<.10 and "Recto" or err>0 and "Derecha" or "Izquierda"
-            n.lamp=steer=="Recto" and 2 or err>0 and 3 or 1
-            n.hint=detour and ("Evitar · "..steer) or (steer.." · "..math.floor(dist).." st")
-            n.state=detour and "Esquivando" or n.returnAt and "Volviendo a la zona" or n.center and "En círculo" or modes[n.mode]
-            if n.mode==6 and not detour then
-                n.state=n.returning and "Recuperando zona" or n.zone==6 and "Explorando · P6" or "Rumbo a P6"
-                if n.wall then n.state="Posible borde · "..math.floor(n.wall.gap).." st" end
-            end
-            if n.keysMode and not n.progress then
-                n.state="Midiendo avance"
-                n.hint=n.sawW and "W recibida" or "Intento "..(n.retries+1).."/3"
-            end
-            dash()
-        end
-        if n.keysMode then
-            if not drive(n.lamp) then n.stop("Control interrumpido · Revisa el foco o el chat") end
-        elseif not n.guide then
-            seat.ThrottleFloat=n.power
-            seat.SteerFloat=n.turn
-        end
-    end
-    function n.toggle()
-        if n.running then n.stop("Control manual") return end
-        local seat,h=preview()
-        if not seat then message("Siéntate en el timón antes de iniciar.") return end
-        if n.mode==6 and not (selected[1] or selected[2] or selected[3]) then message("Marca un objetivo para buscar.") return end
-        if n.mode==5 and not n.base then message("Primero fija el punto de regreso.") return end
-        if not run.PreSimulation then message("Navegación no disponible en este cliente.") return end
-        local params=RaycastParams.new()
-        params.FilterType=Enum.RaycastFilterType.Exclude
-        params.FilterDescendantsInstances=seat.Name=="HumanoidRootPart" and {player.Character}
-            or {player.Character,seat:FindFirstAncestorOfClass("Model") or seat}
-        params.IgnoreWater=true
-        params.RespectCanCollide=true
-        n.params=params
-        n.keysMode=not n.manual and (n.useKeys==true or not seat:IsA("VehicleSeat"))
-        if n.keysMode and not supportsKeys() then message("Teclas no disponibles · Selecciona Guía") return end
-        if n.keysMode and not n.hp then message("Falta la barra de vida del barco") return end
-        if n.keysMode then
-            local ok,ready=pcall(canDrive)
-            if not ok or not ready then message("Activa Roblox y cierra el chat") return end
-            if n.hp<=.30 then message("Casco al 30 % o menos") return end
-        end
-        n.guide=n.manual or n.keysMode
-        n.avatarGuide=seat.Name=="HumanoidRootPart"
-        n.start=seat.Position
-        n.anchor,n.leg,n.scanCourse=n.start,0,nil
-        n.bypass,n.clearAt,n.bypassAt=nil,nil,nil
-        n.reason,n.stopPos="",nil
-        n.progress,n.bearing,n.lamp=false,nil,nil
-        n.departure=now()
-        n.retryAt,n.retries,n.sawW,n.releaseUntil=n.departure+1.25,0,false,nil
-        n.bestZone,n.deepPoint,n.returning,n.candidate=nil,nil,false,nil
-        n.wall,n.wallCheck,n.sideCheck=nil,0,1
-        n.samplePos,n.sampleAt=n.start,now()
-        n.base=n.base or n.start
-        n.course=bearing(seat.CFrame.LookVector)
-        n.finish=n.start+vec(n.course,ranges[n.range])
-        n.back,n.evade,n.prefer,n.turnStart,n.turnSide=false,nil,nil,nil,nil
-        n.center,n.returnAt=nil,nil
-        if n.mode==2 then
-            n.radius=ranges[n.range]*.4
-            n.center=n.start+vec(n.course+math.pi/2,n.radius)
-        end
-        n.seat,n.human=seat,h
-        n.power,n.turn,n.nextPlan,n.nextSense=0,0,0,0
-        n.pending,n.pendingTitle=nil,nil
-        n.moved,n.lastPos=now(),n.start
-        n.running=true
-        n.bindInputs()
-        n.state,n.hint=modes[n.mode],"Comprobando"
-        n.halt.Visible=true
-        noticeUntil=0
-        dash()
-        n.conn=run.PreSimulation:Connect(function()
-            local ok,err=pcall(step)
-            if not ok then
-                n.stop("Control interrumpido")
-                warn("Atlas · Navegación: "..tostring(err))
-            end
-        end)
-    end
-    local function adjust(b,k,count)
-        listen(b.Activated,function()
-            if n.running then message("Detén el recorrido para cambiarlo.") refresh() return end
-            n[k]=n[k]%count+1
-            if k=="level" then n.mode=4 end
-            noticeUntil=0
-            refresh()
-        end)
-    end
-    adjust(modeBtn,"mode",#modes)
-    local function targetCount()
-        local count=0
-        for _,on in ipairs(selected) do if on then count+=1 end end
-        return count
-    end
-    local function selectTarget(index)
-        if n.running then message("Detén el recorrido para cambiar objetivos.") refresh() return end
-        if index then
-            selected[index]=not selected[index]
-        else
-            local enable=targetCount()<#targets
-            for i in ipairs(targets) do selected[i]=enable end
-        end
-        n.reason=targetCount()==0 and "Sin objetivos. Solo paradas de ruta y seguridad."
-            or "Se detiene al detectar cualquier objetivo marcado."
-        noticeUntil=0
-        refresh()
-    end
-    listen(targetBtn.Activated,function() selectTarget(nil) end)
-    for i,b in ipairs(choices) do listen(b.Activated,function() selectTarget(i) end) end
-    adjust(rangeBtn,"range",#ranges)
-    adjust(levelBtn,"level",#levelNames)
-    listen(driverBtn.Activated,function()
-        if n.running then n.stop("Control manual") return end
-        local seat=station(false)
-        if seat and seat:IsA("VehicleSeat") and not n.manual and not n.useKeys then
-            n.useKeys=true
-        elseif not n.manual then
-            n.manual=true
-            n.useKeys=false
-        else
-            n.manual,n.useKeys=false,false
-        end
-        noticeUntil=0
-        refresh()
-    end)
-    listen(n.halt.Activated,function() if n.running then n.stop("Control manual") end end)
-    local directions={W=true,A=true,S=true,D=true,Up=true,Down=true,Left=true,Right=true}
-    local function onKey(input)
-        if not n.running then return end
-        local code=input.KeyCode and input.KeyCode.Name
-        if n.keysMode and code=="W" then n.sawW=true end
-        if code=="X" or code=="Z" or code=="C" or code=="V" or code=="F" or code=="Escape" or code=="Space" or (not n.guide and directions[code])
-            or n.keysMode and (code=="LeftAlt" or code=="RightAlt" or code=="S" or code=="Return" or code=="Slash" or code=="Tab") then
-            -- Soltar el timón ya. La interfaz se actualizará en su ciclo normal.
-            n.stop("Control manual",true)
-        end
-    end
-    n.inputs={}
-    function n.bindInputs()
-        listen(keys.InputBegan,onKey,n.inputs)
-        if not n.guide and keys.InputChanged then
-            listen(keys.InputChanged,function(input)
-                if n.running and input.KeyCode==Enum.KeyCode.Thumbstick1 and input.Position.Magnitude>.25 then
-                    n.stop("Control manual",true)
-                end
-            end,n.inputs)
-        end
-        if n.keysMode and keys.TextBoxFocused then
-            listen(keys.TextBoxFocused,function() if n.running then n.stop("Chat abierto",true) end end,n.inputs)
-        end
-        if n.guide and keys.WindowFocusReleased then
-            listen(keys.WindowFocusReleased,function() if n.running then n.stop("Ventana en pausa",true) end end,n.inputs)
-        end
-    end
-    dock.screens[9]=function()
-        local seat=n.running and n.seat or preview()
-        if not n.running and n.stopPos and seat and distance(seat.Position,n.stopPos)>25 then
-            n.reason,n.stopPos="Movimiento manual · Piloto detenido",nil
-        end
-        local limited=seat and not seat:IsA("VehicleSeat")
-        local external=n.running and n.keysMode or not n.running and not n.manual and (limited or n.useKeys)
-        local hp=n.hp and math.floor(100*n.hp).." %" or "s/d"
-        local zone=n.zone and tostring(n.zone) or "s/d"
-        local unavailable=external and not supportsKeys()
-        local state=n.running and n.state or not seat and "Sin timón" or n.manual and "Guía manual" or unavailable and "Sin control de teclas" or external and "Autónomo · Teclas" or "Autónomo · Asiento"
-        local base=n.base and seat and math.floor(distance(n.base,seat.Position)).." st" or "Sin fijar"
-        hero(state,"Peligro "..zone.."   ·   Casco "..hp,n.running and n.hint or base,n.running and (external and "Teclas" or n.manual and "Guía" or "Piloto") or "Base",n.hp and n.hp<=.30 and red or sky)
-        actions(n.running and "Detener  ·  X" or unavailable and "Probar controles" or n.manual and "Iniciar guía" or "Iniciar autónomo",n.running and "Control manual" or "Fijar base")
-        actionA.BackgroundColor3=n.running and red or n.manual and raised or mint
-        tint(actionA,n.running and bg or n.manual and ink or bg)
-        put(modeBtn,"Ruta · "..modes[n.mode])
-        local count=targetCount()
-        put(targetBtn,"Objetivos "..count.."/3 · "..(count==3 and "Quitar todos" or "Marcar todos"))
-        for i,b in ipairs(choices) do
-            put(b,(selected[i] and "✓ " or "")..targets[i])
-            b.BackgroundColor3=selected[i] and mint or raised
-            tint(b,selected[i] and bg or dim)
-        end
-        put(rangeBtn,tostring(ranges[n.range]).." studs")
-        put(levelBtn,n.mode==4 and levelNames[n.level] or "Elegir zona")
-        put(driverBtn,n.manual and "Guía" or external and "Teclas" or "Piloto")
-        tint(driverBtn,n.manual and gold or mint)
-        tint(levelBtn,n.mode==4 and sky or dim)
-        local caption=n.mode==6 and "Rumbo a P6 y más allá · X para detener." or n.mode==4 and (n.zone and "Al llegar al peligro elegido, gira en círculo." or "Sin nivel visible · avance limitado al tramo elegido.")
-            or n.mode==2 and "Radio "..math.floor(ranges[n.range]*.4).." st · Centro a estribor."
-            or n.mode==5 and "Regresa al punto fijado para esta partida."
-            or n.mode==1 and "Ida y vuelta desde tu posición y rumbo iniciales."
-            or "Avanza hasta el límite elegido y suelta el timón."
-        if n.running then
-            if external then
-                if not n.progress then return "Comprobando el avance · X para detener.\nMantén Roblox al frente y el chat cerrado." end
-                return "X para parar · Corte al 30 % del casco.\n"..(n.avatarGuide and "Vigila la ruta. Mantén Roblox al frente." or caption)
-            end
-            if n.avatarGuide then return "Tú conduces. Rumbo según tu personaje.\nSin detección de obstáculos. X para salir." end
-            if n.guide then return "Guía visual · Tú conduces. Pulsa X para terminar." end
-            return (n.hp and "Corte al 30 % del casco." or "Casco sin lectura.").." X para parar.\n"..caption
-        end
-        if external then
-            if unavailable then return "Faltan controles en este cliente.\nPulsa Teclas para cambiar a Guía." end
-            return (n.reason~="" and n.reason or "Atlas 5.8 · Mantén Roblox al frente.").."\n"..caption
-        end
-        return n.reason.."\n"..caption
-    end
-end
-dock.nav.install()
 dock.clocks.connect()
 update()
 
@@ -3589,10 +3111,8 @@ function dock.pickGift(key,processed)
 end
 listen(dock.pause.Activated,function()
     if not alive then return end
-    local n=dock.nav
     local options={sea=seaOverride,filter=filter,eco=eco,alerts=alerts,fruits=layers[2],gifts=layers[6],
-        visits=visits,offer=prices.offer,moon=pinned,regional=regional.pinned,clocks=dock.clocks.pinned,
-        searchVersion=true,selected=n.selected,mode=n.mode,range=n.range,level=n.level,base=n.base,manual=n.manual,useKeys=n.useKeys}
+        visits=visits,offer=prices.offer,moon=pinned,regional=regional.pinned,clocks=dock.clocks.pinned,stats=dock.stats.state}
     screen.Enabled=false
     cleanup()
     screen:Destroy()
