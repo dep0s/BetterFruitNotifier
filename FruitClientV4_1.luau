@@ -1,4 +1,4 @@
--- Fruit Atlas 5.7 • Navegación integrada.
+-- Fruit Atlas 5.8 • Búsqueda de Dungeon y diagnóstico de movimiento.
 -- En Studio usa un LocalScript en StarterPlayerScripts y una copia como Script
 -- en ServerScriptService con HTTP habilitado para compartir la consulta web.
 local function startAtlas(previous)
@@ -1530,6 +1530,8 @@ local function visibleBanner(o,dialog)
         if v:IsA("CanvasGroup") and v.GroupTransparency>=.95 then return end
         local key=v.Name:lower():gsub("[%s_]","")
         if key:find("chat",1,true) or key:find("quest",1,true) then return end
+        if not dialog and (key:find("shop",1,true) or key:find("inventory",1,true)
+            or key:find("menu",1,true) or key:find("store",1,true)) then return end
         if titleNames[key] then named=true end
         v=v.Parent
     end
@@ -2560,7 +2562,7 @@ do
         end
         put(panel.caption,a) put(panel.hint,b)
         tint(panel.caption,src=="Sin datos" and sky or color)
-        return "Atlas 5.7 · "..memory.label.." · ≈ indica una estimación."
+        return "Atlas 5.8 · "..memory.label.." · ≈ indica una estimación."
     end
 end
 dock.screens={dock.home,function(t) return mapPage(false,t,true) end,dock.moonPage,dock.eventsPage,dock.shopPage,function(t) return mapPage(true,t,true) end,prices.view,dock.clocks.view}
@@ -2803,7 +2805,7 @@ function dock.nav.install()
     local red=hex("FF817D")
     local modes={"Patrulla","Círculo","Recto","Explorar","Regreso","Buscar"}
     local targets={"Dungeon","Isla Kitsune","Prehistórica"}
-    local selected=previous and previous.selected or {true,true,true}
+    local selected=previous and previous.selected or {true,false,false}
     n.selected=selected
     local choices={}
     local ranges={600,1200,2400,4800}
@@ -2813,13 +2815,17 @@ function dock.nav.install()
         ["kitsune island"]=2,["isla kitsune"]=2,["isla de kitsune"]=2,
         ["prehistoric island"]=3,["isla prehistorica"]=3,
     }
+    local entrances={}
     for _,kind in ipairs({"skyward","demonic","crystal","burning"}) do
+        -- Demonic Entrance observado en pantalla. Las otras variantes son alias.
+        eventsByName[kind.." entrance"]=1
+        entrances[kind.." entrance"]=kind:sub(1,1):upper()..kind:sub(2).." Entrance"
         eventsByName[kind.." dungeon"]=1
         eventsByName[kind.." lair"]=1
     end
     local function identify(line)
         local name=line:gsub("%s*%[lv.*$",""):gsub("%s*%[nv.*$","")
-        return eventsByName[name]
+        return eventsByName[name],entrances[name]
     end
     n.mode,n.range,n.level=6,2,5
     if previous then
@@ -2875,6 +2881,10 @@ function dock.nav.install()
     end
     local function drive(dir)
         if not n.running or not canDrive() then return false end
+        if n.releaseUntil then
+            if now()<n.releaseUntil then return release() end
+            n.releaseUntil=nil
+        end
         return (dir==1 or changeKey(65,false)) and (dir==3 or changeKey(68,false))
             and changeKey(87,true) and n.running
             and (dir~=1 or changeKey(65,true)) and (dir~=3 or changeKey(68,true))
@@ -2907,8 +2917,11 @@ function dock.nav.install()
         if s:find("barco",1,true) or s:find("boat",1,true) or s:find("ship ",1,true) or s:find("peligro",1,true)
             or s:find("danger",1,true) or s=="????" or s:match("^[0-6]$") or s:find("%d%s*/%s*%d") then
             n.labels[o]=true
-        elseif s:find("island") or s:find("isla") or s:find("dungeon") or s:find("mazmorra") or s:find("lair") then
+        elseif s:find("island") or s:find("isla") or s:find("dungeon") or s:find("mazmorra") or s:find("lair") or s:find("entrance",1,true) then
             n.labels[o]=true
+            if n.running and n.readTarget and not n.pending then
+                n.pending,n.pendingTitle=n.readTarget(o,visibleBanner(o,"sea"))
+            end
         end
     end
     local function related(o,pattern)
@@ -2922,13 +2935,29 @@ function dock.nav.install()
     local function hit(k)
         return k and selected[k]
     end
+    function n.readTarget(o,line)
+        if not line then return end
+        local k,title=identify(line)
+        if not hit(k) then return end
+        local parent=o
+        while parent and parent~=gui do
+            local key=parent.Name:lower()
+            if key:find("shop",1,true) or key:find("inventory",1,true)
+                or key:find("menu",1,true) or key:find("store",1,true) then return end
+            parent=parent.Parent
+        end
+        return k,title
+    end
+    local function arrived(k,title)
+        n.stop("Objetivo · "..targets[k]..(title and " · "..title or ""))
+    end
     local function sense(seat)
         local hull=seat and seat.Name~="HumanoidRootPart" and seat:FindFirstAncestorOfClass("Model") or nil
         local zone=tonumber(field(seat,"SeaDangerLevel") or field(player,"SeaDangerLevel"))
         local hp=tonumber(field(hull,"BoatHealth") or field(hull,"Health") or field(seat,"BoatHealth"))
         local max=tonumber(field(hull,"MaxBoatHealth") or field(hull,"MaxHealth") or field(seat,"MaxBoatHealth"))
         local ratio=hp and max and max>0 and hp/max or nil
-        local found
+        local found,detail
         for o in pairs(n.labels) do
             local line=visibleBanner(o,"sea")
             if line then
@@ -2949,12 +2978,12 @@ function dock.nav.install()
                         end
                     end
                 end
-                local k=identify(line)
-                if hit(k) and not related(o,"shop") and not related(o,"inventory") then found=k end
+                local k,title=n.readTarget(o,line)
+                if k and (not found or title) then found,detail=k,title end
             end
         end
         n.zone,n.hp=zone,ratio
-        return found
+        return found,detail
     end
     local function preview()
         local seat,h=station(false)
@@ -2971,6 +3000,44 @@ function dock.nav.install()
     end
     local function bearing(v) return math.atan2(v.X,-v.Z) end
     local function wrap(a) return (a+math.pi)%(2*math.pi)-math.pi end
+    -- Confirmar el cambio de zona en varias lecturas antes de invertir el rumbo.
+    local function deeper(p,t)
+        local z=n.zone
+        if not z or z<0 or z>6 then n.candidate=nil return end
+        if n.candidate~=z then n.candidate,n.since=z,t return end
+        if t-n.since<.65 then return end
+        if not n.bestZone or z>=n.bestZone then
+            n.bestZone,n.deepPoint,n.returning=z,p,false
+        elseif not n.returning and n.deepPoint and distance(p,n.deepPoint)>45 then
+            n.returning=true
+            n.course=bearing(n.deepPoint-p)
+            n.anchor,n.leg,n.scanCourse=p,0,nil
+            n.prefer=1
+        end
+    end
+    local function checkMotion(p,t)
+        if distance(p,n.lastPos)>5 then
+            n.lastPos,n.moved,n.retries=p,t,0
+            n.retryAt=t+1.25
+        end
+        if not n.keysMode then
+            if t-n.moved>=4 then return "Sin avance · Prueba Teclas" end
+            return
+        end
+        if keys.IsKeyDown and held[87] and keys:IsKeyDown(Enum.KeyCode.W) then
+            n.sawW=true
+        end
+        if t-n.moved>=6 then
+            if not n.sawW then return "Sin avance · W sin confirmar en Roblox" end
+            return "Sin avance · W recibida, barco inmóvil"
+        end
+        -- Si se perdió el inicio, soltar antes de repetir. No insistir contra un bloqueo.
+        if t>=n.retryAt and n.retries<2 and not n.bypass and not n.sawW and not n.progress then
+            n.retries+=1
+            n.retryAt=t+1.6
+            n.releaseUntil=t+.12
+        end
+    end
     local function neutral()
         local seat=n.seat
         if not seat or n.guide then return end
@@ -2990,6 +3057,7 @@ function dock.nav.install()
         n.power,n.turn=0,0
         n.seat,n.human,n.params=nil,nil,nil
         n.reason=why or "Control manual"
+        n.stopPos=n.reason:find("Sin avance",1,true) and n.lastPos or nil
         n.halt.Visible=false
         if silent and alive and page==9 then
             put(actionA,n.manual and "Iniciar guía" or "Iniciar autónomo")
@@ -3004,8 +3072,8 @@ function dock.nav.install()
     table.insert(links,{Disconnect=function() n.stop(nil,true) end})
     function n.arrival(name)
         if not n.running then return end
-        local k=identify(dock.roll.clean(name))
-        if hit(k) then n.stop("Objetivo · "..targets[k]) end
+        local k,title=identify(dock.roll.clean(name))
+        if hit(k) then arrived(k,title) end
     end
     function n.mark()
         if n.running then return end
@@ -3024,13 +3092,13 @@ function dock.nav.install()
             return bearing(n.base-p),home
         end
         if n.mode==6 then
-            -- Tramos encadenados en zigzag. El primer rumbo viene del movimiento real.
+            -- Mantener el rumbo de salida. La distancia solo mide tramos.
             local leg=distance(p,n.anchor)
             if leg>=len then
                 n.anchor=p
                 n.leg+=1
                 leg=0
-                n.scanCourse=wrap(n.course+(n.leg%2==0 and -.54 or .54))
+                if not n.bypass then n.scanCourse=nil end
             end
             return n.scanCourse or n.course,len-leg
         end
@@ -3072,12 +3140,61 @@ function dock.nav.install()
         if d>=len-15 then return nil,"Fin de recorrido" end
         return bearing(n.finish-p),distance(p,n.finish)
     end
-    -- Tres sondas delanteras y dos laterales solo ante obstáculos.
+    -- Tres sondas en mar abierto. Examinar pasos laterales solo ante obstáculos.
+    -- Una pared extensa en P6 puede ser un límite. Confirmar el plano en tres
+    -- puntos separados y volver a medirlo por el costado durante la maniobra.
+    local function coast(p,head,t)
+        if n.zone~=6 then n.wall=nil return end
+        if t<n.wallCheck then return end
+        n.wallCheck=t+.32
+        local speed=math.min(n.speed,340)
+        local margin=math.max(180,speed*1.35)
+        local reach=margin+math.max(240,speed*1.85)
+        local function plane(angle)
+            local line=vec(angle,reach)
+            local hit=workspace:Raycast(p,line,n.params)
+            if not hit or not hit.Normal or math.abs(hit.Normal.Y)>.12 then return end
+            local inward=bearing(hit.Normal)
+            local gap=-math.cos(angle-inward)*hit.Distance
+            if gap<20 then return end
+            local across=vec(inward+math.pi/2,160)
+            for _,from in ipairs({p-across,p+across}) do
+                local test=workspace:Raycast(from,vec(inward+math.pi,reach),n.params)
+                if not test or not test.Normal or math.abs(test.Normal.Y)>.12
+                    or math.abs(wrap(bearing(test.Normal)-inward))>.06
+                    or math.abs(test.Distance-gap)>8 then return end
+            end
+            return inward,gap
+        end
+        local normal,gap=plane(head)
+        if not normal and n.wall then normal,gap=plane(n.wall.normal+math.pi) end
+        if not normal and not n.wall then
+            normal,gap=plane(head+n.sideCheck*math.pi/2)
+            n.sideCheck=-n.sideCheck
+            if gap and gap>margin*1.4 then return end
+        end
+        if not normal then
+            if n.wall and t-n.wall.at>1.2 then
+                n.course=n.wall.along
+                n.wall=nil
+            end
+            return
+        end
+        local along=normal+math.pi/2
+        if n.wall and math.abs(wrap(n.wall.normal-normal))<.12 then
+            along=n.wall.along
+        elseif n.wall and math.abs(math.cos(n.wall.normal-normal))<.25 then
+            if math.cos(along-n.wall.normal)<0 then along=along+math.pi end
+        elseif math.cos(head-along)<0 then along=along+math.pi end
+        n.wall={normal=normal,along=wrap(along),at=t,gap=gap}
+        local offset=math.clamp((gap-margin)/margin,-.65,.32)
+        n.course=wrap(along+(math.sin(along-normal)>0 and offset or -offset))
+    end
     local function avoid(p,head,t)
         local search=n.mode==6
         -- Un salto de posición no debe convertir todo el horizonte en zona de frenado.
-        local speed=math.min(n.speed,220)
-        local limit=math.clamp(50+speed*(search and 2.2 or 1.6),70,search and 400 or 260)
+        local speed=math.min(n.speed,search and 340 or 220)
+        local limit=math.clamp(50+speed*(search and 2.6 or 1.6),70,search and 850 or 260)
         local side=vec(head+math.pi/2,9)
         local function probe(from,angle)
             local skip=n.avatarGuide and 24 or 0
@@ -3109,9 +3226,24 @@ function dock.nav.install()
             local left,right=probe(p,head-.82),probe(p,head+.82)
             local safe=math.max(n.avatarGuide and 38 or 0,limit*.40)
             if search then
-                -- No girar hacia una roca que solo detectó una sonda lateral.
-                if a<brake then left=0 end
-                if c<brake then right=0 end
+                -- Buscar primero un desvío suave con espacio para ambos bordes del casco.
+                local function lane(angle)
+                    local edge=vec(angle+math.pi/2,9)
+                    return math.min(probe(p-edge,angle),probe(p,angle),(probe(p+edge,angle)))
+                end
+                for _,angle in ipairs({.12,.26,.48,.82}) do
+                    left,right=lane(head-angle),lane(head+angle)
+                    if a<brake then left=0 end
+                    if c<brake then right=0 end
+                    if math.max(left,right)>=limit then break end
+                end
+                if n.wall and closest>brake and math.abs(closest*math.cos(head-n.wall.normal)+n.wall.gap)<12 then
+                    local toward=wrap(n.course-head)
+                    if math.abs(toward)>.1 and (toward>0 and right or left)>=safe then
+                        n.bypass,n.scanCourse,n.evade=nil,nil,nil
+                        return
+                    end
+                end
             end
             if math.max(left,right)<safe then return blocked("Paso bloqueado") end
             if not n.evade or t>=n.avoidUntil or (n.evade==1 and right or left)<safe then
@@ -3132,12 +3264,13 @@ function dock.nav.install()
             if t-n.clearAt>=.6 then
                 n.bypass,n.clearAt,n.bypassAt=nil,nil,nil
                 n.scanCourse=nil
-                if n.leg>0 then n.scanCourse=wrap(n.course+(n.leg%2==0 and -.54 or .54)) end
             end
         end
         n.evade=nil
     end
     local function step()
+        -- El rótulo puede desaparecer entre dos lecturas del casco.
+        if n.pending and hit(n.pending) then arrived(n.pending,n.pendingTitle) return end
         local seat,h=station(n.guide)
         if not alive or not screen.Parent or seat~=n.seat or h~=n.human then n.stop("Sin timón") return end
         local t=now()
@@ -3166,21 +3299,21 @@ function dock.nav.install()
                     end
                 end
                 heading=n.bearing or heading
-                if t-n.departure>=600 then n.stop("Fin de los 10 minutos") return end
+                if n.mode~=6 and t-n.departure>=600 then n.stop("Fin de los 10 minutos") return end
             end
             if t>=n.nextSense then
                 n.nextSense=t+.35
-                local found=sense(seat)
-                if found then n.stop("Objetivo · "..targets[found]) return end
+                local found,title=sense(seat)
+                if found then arrived(found,title) return end
                 if n.hp and n.hp<=.30 then n.stop("Casco al 30 % o menos") return end
                 if n.keysMode and not n.hp then n.stop("Se perdió la barra del barco") return end
                 if not n.guide or n.keysMode then
-                    if distance(p,n.lastPos)>5 then n.lastPos,n.moved=p,t end
-                    if n.keysMode and not n.progress then
-                        if t-n.moved>=6 then n.stop("Sin avance · Comprueba el timón y W") return end
-                    elseif t-n.moved>=4 then n.stop(n.keysMode and "Sin avance · ruta detenida" or "Sin avance · Prueba Teclas") return end
+                    local fault=checkMotion(p,t)
+                    if fault then n.stop(fault) return end
+                    if n.mode==6 and (not n.keysMode or n.progress) then deeper(p,t) end
                 end
             end
+            if n.mode==6 and (not n.keysMode or n.progress) then coast(p,heading,t) end
             local aim,dist
             if n.keysMode and not n.progress and n.mode~=5 and not (n.mode==4 and n.zone and n.zone>n.level+1) then
                 aim,dist=heading,ranges[n.range]
@@ -3202,8 +3335,9 @@ function dock.nav.install()
                 detour,why=avoid(p,heading,t)
                 if detour and not why and n.mode==6 then
                     -- Tras librar el obstáculo, mantener el rumbo brevemente.
-                    n.scanCourse=wrap(heading+detour*.35)
+                    n.scanCourse=heading
                 end
+                if n.clearAt and n.bypass and not detour then err=0 end
             end
             if why then n.stop(why) return end
             if detour then err=detour*1.1 end
@@ -3219,7 +3353,14 @@ function dock.nav.install()
             n.lamp=steer=="Recto" and 2 or err>0 and 3 or 1
             n.hint=detour and ("Evitar · "..steer) or (steer.." · "..math.floor(dist).." st")
             n.state=detour and "Esquivando" or n.returnAt and "Volviendo a la zona" or n.center and "En círculo" or modes[n.mode]
-            if n.keysMode and not n.progress then n.state="Verificando avance" n.hint="Adelante" end
+            if n.mode==6 and not detour then
+                n.state=n.returning and "Recuperando zona" or n.zone==6 and "Explorando · P6" or "Rumbo a P6"
+                if n.wall then n.state="Posible borde · "..math.floor(n.wall.gap).." st" end
+            end
+            if n.keysMode and not n.progress then
+                n.state="Midiendo avance"
+                n.hint=n.sawW and "W recibida" or "Intento "..(n.retries+1).."/3"
+            end
             dash()
         end
         if n.keysMode then
@@ -3256,9 +3397,12 @@ function dock.nav.install()
         n.start=seat.Position
         n.anchor,n.leg,n.scanCourse=n.start,0,nil
         n.bypass,n.clearAt,n.bypassAt=nil,nil,nil
-        n.reason=""
+        n.reason,n.stopPos="",nil
         n.progress,n.bearing,n.lamp=false,nil,nil
         n.departure=now()
+        n.retryAt,n.retries,n.sawW,n.releaseUntil=n.departure+1.25,0,false,nil
+        n.bestZone,n.deepPoint,n.returning,n.candidate=nil,nil,false,nil
+        n.wall,n.wallCheck,n.sideCheck=nil,0,1
         n.samplePos,n.sampleAt=n.start,now()
         n.base=n.base or n.start
         n.course=bearing(seat.CFrame.LookVector)
@@ -3271,6 +3415,7 @@ function dock.nav.install()
         end
         n.seat,n.human=seat,h
         n.power,n.turn,n.nextPlan,n.nextSense=0,0,0,0
+        n.pending,n.pendingTitle=nil,nil
         n.moved,n.lastPos=now(),n.start
         n.running=true
         n.bindInputs()
@@ -3337,6 +3482,7 @@ function dock.nav.install()
     local function onKey(input)
         if not n.running then return end
         local code=input.KeyCode and input.KeyCode.Name
+        if n.keysMode and code=="W" then n.sawW=true end
         if code=="X" or code=="Z" or code=="C" or code=="V" or code=="F" or code=="Escape" or code=="Space" or (not n.guide and directions[code])
             or n.keysMode and (code=="LeftAlt" or code=="RightAlt" or code=="S" or code=="Return" or code=="Slash" or code=="Tab") then
             -- Soltar el timón ya. La interfaz se actualizará en su ciclo normal.
@@ -3362,6 +3508,9 @@ function dock.nav.install()
     end
     dock.screens[9]=function()
         local seat=n.running and n.seat or preview()
+        if not n.running and n.stopPos and seat and distance(seat.Position,n.stopPos)>25 then
+            n.reason,n.stopPos="Movimiento manual · Piloto detenido",nil
+        end
         local limited=seat and not seat:IsA("VehicleSeat")
         local external=n.running and n.keysMode or not n.running and not n.manual and (limited or n.useKeys)
         local hp=n.hp and math.floor(100*n.hp).." %" or "s/d"
@@ -3386,7 +3535,7 @@ function dock.nav.install()
         put(driverBtn,n.manual and "Guía" or external and "Teclas" or "Piloto")
         tint(driverBtn,n.manual and gold or mint)
         tint(levelBtn,n.mode==4 and sky or dim)
-        local caption=n.mode==6 and "Búsqueda continua · Distancia por tramo." or n.mode==4 and (n.zone and "Al llegar al peligro elegido, gira en círculo." or "Sin nivel visible · avance limitado al tramo elegido.")
+        local caption=n.mode==6 and "Rumbo a P6 y más allá · X para detener." or n.mode==4 and (n.zone and "Al llegar al peligro elegido, gira en círculo." or "Sin nivel visible · avance limitado al tramo elegido.")
             or n.mode==2 and "Radio "..math.floor(ranges[n.range]*.4).." st · Centro a estribor."
             or n.mode==5 and "Regresa al punto fijado para esta partida."
             or n.mode==1 and "Ida y vuelta desde tu posición y rumbo iniciales."
@@ -3402,7 +3551,7 @@ function dock.nav.install()
         end
         if external then
             if unavailable then return "Faltan controles en este cliente.\nPulsa Teclas para cambiar a Guía." end
-            return (n.reason~="" and n.reason or "Atlas 5.7 · Mantén Roblox al frente.").."\n"..caption
+            return (n.reason~="" and n.reason or "Atlas 5.8 · Mantén Roblox al frente.").."\n"..caption
         end
         return n.reason.."\n"..caption
     end
@@ -3460,6 +3609,7 @@ listen(dock.pause.Activated,function()
 end)
 end
 startAtlas()
+
 
 
 
